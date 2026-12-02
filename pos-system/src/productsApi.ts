@@ -27,12 +27,15 @@ export interface ProductWire {
   barcodes: { code: string; unitName: string }[];
   createdAt: string;
   updatedAt: string;
+  /** The stores that carry it. Absent from a server older than store assignment. */
+  outletIds?: string[];
 }
 
 export const toProduct = (wire: ProductWire): Product => ({
   id: wire.id,
   name: wire.name,
   sku: wire.sku,
+  outletIds: wire.outletIds ?? [],
   category: (wire.category || 'Hardware & Tools') as Product['category'],
   brand: wire.brand || 'Generic',
   description: wire.description || '',
@@ -85,18 +88,39 @@ const fromProduct = (product: Product) => ({
     tradePrice: unit.tradePrice,
   })),
   barcodes: (product.barcodes || []).map((code) => ({ code: code.code, unitName: code.unitName })),
+  // Undefined leaves the server's assignment alone; [] is "no store yet".
+  outletIds: product.outletIds,
 });
 
+/**
+ * Opening stock for `products[row]` of an import, at one store — committed in
+ * the same transaction as the catalogue rows.
+ */
+export interface ImportStockLine {
+  row: number;
+  outletId: string;
+  quantity?: number;
+  unitCost?: number;
+  reorderLevel?: number;
+}
+
+// The API returns a Spring Slice capped at 200 rows per page, so walk every page.
 interface ProductPage {
   content: ProductWire[];
-  totalElements: number;
+  last?: boolean;
 }
 
 export const productsApi = {
-  list: (query = '', activeOnly = true, size = 200) => {
-    const parameters = new URLSearchParams({ activeOnly: String(activeOnly), size: String(size) });
-    if (query) parameters.set('q', query);
-    return request<ProductPage>(`/api/products?${parameters}`).then((page) => page.content.map(toProduct));
+  list: async (query = '', activeOnly = true, size = 200) => {
+    const products: Product[] = [];
+    for (let page = 0; ; page += 1) {
+      const parameters = new URLSearchParams({ activeOnly: String(activeOnly), size: String(size), page: String(page) });
+      if (query) parameters.set('q', query);
+      const slice = await request<ProductPage>(`/api/products?${parameters}`);
+      products.push(...slice.content.map(toProduct));
+      if (slice.last ?? slice.content.length < size) return products;
+      if (slice.content.length === 0) return products;
+    }
   },
 
   create: (product: Product) =>
@@ -118,10 +142,10 @@ export const productsApi = {
     request<ProductWire>(`/api/products/barcode/${encodeURIComponent(code)}`).then(toProduct),
 
   /** FR-PROD-10: one atomic server commit after the browser preview. */
-  import: (products: Product[]) =>
+  import: (products: Product[], stock: ImportStockLine[] = []) =>
     request<{ created: number; updated: number; products: ProductWire[] }>('/api/products/import', {
       method: 'POST',
-      body: JSON.stringify({ products: products.map(fromProduct) }),
+      body: JSON.stringify({ products: products.map(fromProduct), stock }),
     }).then((result) => ({ ...result, products: result.products.map(toProduct) })),
 
   costHistory: (productId: string) =>
@@ -174,7 +198,19 @@ export interface PriceHistoryWire {
   changedAt: string;
 }
 
+/** FR-PRICE-03: one product's prices at the till's branch, where they differ. */
+export interface BranchPriceWire {
+  productId: string;
+  retailPrice: number | null;
+  tradePrice: number | null;
+  floorPrice: number | null;
+}
+
 export const pricingApi = {
+  /** FR-PRICE-03: every override at one branch, for the till to price with. */
+  atBranch: (outletId: string) =>
+    request<BranchPriceWire[]>(`/api/products/branch-prices?outletId=${encodeURIComponent(outletId)}`),
+
   /** FR-PRICE-03: every branch that charges something different. */
   overrides: (productId: string) =>
     request<OutletPriceWire[]>(`/api/products/${encodeURIComponent(productId)}/prices`),

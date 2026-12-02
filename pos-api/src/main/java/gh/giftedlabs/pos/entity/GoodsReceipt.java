@@ -26,7 +26,7 @@ public class GoodsReceipt {
     @Column(name = "outlet_id", nullable = false, updatable = false)
     private UUID outletId;
 
-    @Column(name = "supplier_id", nullable = false, updatable = false)
+    @Column(name = "supplier_id", updatable = false)
     private UUID supplierId;
 
     /** The supplier's own invoice or delivery note number, as written on paper. */

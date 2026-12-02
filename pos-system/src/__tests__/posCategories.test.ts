@@ -7,7 +7,7 @@ const product = (category: string, outletId = 'radiance'): Product => ({
   id: `${outletId}-${category}`,
   name: category,
   sku: category,
-  outletId,
+  outletIds: [outletId],
   category,
   brand: 'Generic',
   barcodes: [],

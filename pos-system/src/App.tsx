@@ -9,7 +9,6 @@ import { InventoryView } from './components/InventoryView';
 import { ShiftsModal } from './components/ShiftsModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
-import { GoodsReceiptModal } from './components/GoodsReceiptModal';
 import { StockAdjustmentModal } from './components/StockAdjustmentModal';
 import { StockMovementsView } from './components/StockMovementsView';
 import { SalesHistoryView } from './components/SalesHistoryView';
@@ -58,7 +57,7 @@ import { applyTypography } from './typography';
 import { authApi, AuthApiError, onSessionSignal, type AuthSession } from './authApi';
 import { outletsApi } from './outletsApi';
 import { auditApi } from './auditApi';
-import { productsApi } from './productsApi';
+import { productsApi, type ImportStockLine } from './productsApi';
 import type { StockWire } from './stockApi';
 import { stockApi, withStock, type MovementType } from './stockApi';
 import { suppliersApi, goodsReceiptApi } from './suppliersApi';
@@ -88,6 +87,22 @@ const localOutletId = (session: AuthSession, outlets: Outlet[]): OutletId =>
   session.activeOutlet?.id
   || outlets.find((outlet) => outlet.id !== 'all-outlets')?.id
   || outlets[0]?.id;
+
+/**
+ * FR-OUT-06: "All stores" — every branch at once, for someone who holds
+ * outlet.view_all. A view, not a place: nothing can be sold, received or
+ * counted in it, so the actions that move stock ask for a real store first.
+ */
+const ALL_STORES: Outlet = {
+  id: 'all-outlets',
+  name: 'All stores',
+  town: '',
+  phone: '',
+  address: '',
+  receiptPrefix: 'ALL',
+  managerName: '',
+  active: true,
+};
 
 const accountFromSession = (session: AuthSession, outlets: Outlet[]): UserAccount => {
   const role = session.roles.find((value) => ['owner', 'manager', 'cashier', 'storekeeper'].includes(value)) || 'cashier';
@@ -427,13 +442,30 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [shiftModalOpen, setShiftModalOpen] = useState(false);
-  const [goodsReceiptModalOpen, setGoodsReceiptModalOpen] = useState(false);
+  /** A product to start the Receive stock screen with, from a "Receive" button elsewhere. */
+  const [receiveStart, setReceiveStart] = useState<string | null>(null);
   const [adjustmentTargetProduct, setAdjustmentTargetProduct] = useState<Product | null>(null);
 
   // Appearance accent color state (Counter Datasheet default: #c55200)
   const [accentColor, setAccentColor] = useState<string>(DEFAULT_ACCENT);
 
-  const currentOutlet = outlets.find((o) => o.id === currentOutletId) || outlets[0];
+  const currentOutlet = currentOutletId === ALL_STORES.id
+    ? ALL_STORES
+    : outlets.find((o) => o.id === currentOutletId) || outlets[0];
+
+  /**
+   * The store an action that moves stock or money happens in. In "All stores"
+   * there is none, and guessing one would put a sale or a delivery on a branch
+   * nobody chose.
+   */
+  const requireStore = (): Outlet | null => {
+    if (currentOutlet && currentOutlet.id !== ALL_STORES.id) return currentOutlet;
+    alert('Choose a store in the header first. "All stores" is for viewing and setting up the catalogue, not for selling or moving stock.');
+    return null;
+  };
+  const openPos = () => {
+    if (can('pos.sell') && requireStore()) setPosOpen(true);
+  };
 
   /**
    * FR-SET-01, FR-SET-02: the header every receipt in the app carries.
@@ -455,6 +487,12 @@ export default function App() {
     if (!currentUser) return;
     if (!can('outlet.view_all') && outletId !== currentUser.outletId) return;
     if (currentUser.outletId !== 'all-outlets' && outletId !== currentUser.outletId) return;
+    // The server session keeps the last real store: "All stores" is this
+    // screen's scope, and a request still needs a branch to act in.
+    if (outletId === ALL_STORES.id) {
+      setCurrentOutletId(ALL_STORES.id);
+      return;
+    }
     const serverOutlet = currentUser.serverOutlets?.find((outlet) => outlet.localId === outletId);
     if (!serverOutlet) {
       setCurrentOutletId(outletId);
@@ -549,7 +587,7 @@ export default function App() {
         setSearchOpen((prev) => !prev);
       } else if (e.key === 'F2' && currentUser && can('pos.sell')) {
         e.preventDefault();
-        setPosOpen(true);
+        openPos();
       } else if (e.key === 'F4' && currentUser && (permissions.hasAny('shift.open', 'shift.close'))) {
         e.preventDefault();
         setShiftModalOpen(true);
@@ -564,7 +602,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleGlobalKey);
     return () => window.removeEventListener('keydown', handleGlobalKey);
-  }, [currentUser, permissions.codes.join(',')]);
+  }, [currentUser, permissions.codes.join(','), currentOutlet?.id]);
 
   useEffect(() => {
     if (!currentUser || sessionLockReason) return;
@@ -791,10 +829,13 @@ export default function App() {
   const handleCommitReceipt = (
     lines: { productId: string; purchaseUnit: string; conversionFactor: number; quantity: number; unitCost: number }[],
     reference: string,
-    supplierId: string,
+    supplierId: string | null,
     purchaseOrderId?: string | null,
-  ) => {
-    void goodsReceiptApi.receive(currentOutlet.id, supplierId, reference, lines, purchaseOrderId)
+  ): Promise<void> => {
+    if (!requireStore()) return Promise.reject(new Error('Choose a store to receive into.'));
+    // Resolves only once the server has recorded the delivery, so the screen
+    // says "posted" for a receipt that exists rather than one that was sent.
+    return goodsReceiptApi.receive(currentOutlet.id, supplierId, reference, lines, purchaseOrderId)
       .then((result) => {
         setProducts((prev) => prev.map((product) => {
           const line = result.lines.find((item) => item.productId === product.id);
@@ -810,52 +851,14 @@ export default function App() {
       .then(refreshSuppliers)
       // The order is satisfied or not by what the server recorded, so the screen
       // lets go of it either way rather than holding a stale copy.
-      .then(() => setReceivingAgainst(null))
-      .catch(reportStockFailure);
+      .then(() => setReceivingAgainst(null));
   };
 
-  /**
-   * FR-SUP-04 · BR-4: a delivery is a document, and confirming it moves stock
-   * and the weighted average cost together.
-   *
-   * The modal's own average is discarded — it was computed from whatever stock
-   * the browser held, which is exactly the number that can be stale. The line
-   * that comes back carries what the ledger settled on.
-   *
-   * The modal receives in base units, so the purchase unit is the product's own
-   * and the factor is 1. FR-UOM-05's "3 drums of 100 m" conversion is in the
-   * API and tested there; the screen has no purchase-unit picker yet.
-   */
-  const handleConfirmReceipt = (
-    productId: string,
-    qtyReceived: number,
-    unitCost: number,
-    _newWeightedAvgCost: number,
-    movement: StockMovement,
-    supplierId: string,
-  ) => {
-    const product = products.find((p) => p.id === productId);
-    void goodsReceiptApi.receive(currentOutlet.id, supplierId, movement.referenceNumber || '', [{
-      productId,
-      purchaseUnit: product?.baseUnit || 'pcs',
-      conversionFactor: 1,
-      quantity: qtyReceived,
-      unitCost,
-    }])
-      .then(async () => {
-        // Re-read rather than patch. The receipt's response carries the new
-        // quantity and average but no reorder level, and the previous code
-        // filled that gap from local state — which is how a level the server
-        // held got overwritten with whatever this tab happened to believe.
-        const levels = await stockApi.atOutlet(currentOutlet.id).catch(() => []);
-        setProducts((prev) => withStock(prev, levels, currentOutlet.id));
-      })
-      .then(refreshMovements)
-      // FR-SUP-07: totalSupplied is summed from receipts, so booking one in
-      // changes it. Without this the directory keeps the figure it was last
-      // sent and a delivery looks like it bought nothing.
-      .then(refreshSuppliers)
-      .catch(reportStockFailure);
+  /** Every "Receive stock" button lands on the one receiving screen. */
+  const openReceiving = (productId?: string) => {
+    if (!requireStore()) return;
+    setReceiveStart(productId ?? null);
+    setActiveTab('goods-receipt');
   };
 
   const refreshSuppliers = () =>
@@ -876,6 +879,7 @@ export default function App() {
     newStock: number,
     movement: StockMovement
   ) => {
+    if (!requireStore()) return;
     const product = products.find((p) => p.id === productId);
     const current = product?.stock[currentOutlet.id] ?? 0;
     const delta = newStock - current;
@@ -940,11 +944,12 @@ export default function App() {
    * permission — leaves the list alone instead of showing a product that was
    * never saved.
    */
-  const handleAddProduct = (newProd: Product) => {
+  /** `figuresAt` is the store the form's stock, cost and reorder level belong to. */
+  const handleAddProduct = (newProd: Product, figuresAt?: string) => {
     if (!can('product.create')) return;
     void productsApi.create(newProd)
       .then(async (saved) => {
-        const level = await persistOutletFigures(saved.id, newProd, { opening: true });
+        const level = await persistOutletFigures(saved.id, newProd, figuresAt, { opening: true });
         setProducts((prev) => [merged(newProd, saved, level), ...prev]);
       })
       .catch(reportProductFailure);
@@ -972,10 +977,10 @@ export default function App() {
   const persistOutletFigures = async (
     productId: string,
     local: Product,
+    outletId: string | undefined,
     options: { opening: boolean },
   ): Promise<StockWire | null> => {
-    const outletId = local.outletId;
-    if (!outletId || outletId === 'all-outlets') return null;
+    if (!outletId || outletId === ALL_STORES.id) return null;
 
     let level: StockWire | null = null;
 
@@ -1090,7 +1095,7 @@ export default function App() {
       .catch(reportStockFailure);
   };
 
-  const handleUpdateProduct = (updatedProduct: Product) => {
+  const handleUpdateProduct = (updatedProduct: Product, figuresAt?: string) => {
     if (!can('product.edit')) return;
     // No appendAuditLog here any more: the server records PRODUCT_UPDATED with
     // the before and after itself, and a second entry written by the browser
@@ -1100,7 +1105,7 @@ export default function App() {
         // FR-INV-05: no opening movement on an edit. Changing a count is an
         // adjustment and needs a reason code, which is the adjustment screen's
         // job — re-posting an opening here would silently add the stock again.
-        const level = await persistOutletFigures(saved.id, updatedProduct, { opening: false });
+        const level = await persistOutletFigures(saved.id, updatedProduct, figuresAt, { opening: false });
         // Product responses intentionally do not contain outlet stock/cost.
         // Re-read the authoritative ledger before replacing the row; merging
         // the form's stale maps here used to make a recent receipt disappear.
@@ -1115,11 +1120,14 @@ export default function App() {
   };
 
   /** FR-PROD-10: one server transaction, then reconcile the catalogue from its response. */
-  const handleImportProducts = async (rows: Product[]) => {
+  const handleImportProducts = async (rows: Product[], stock: ImportStockLine[] = []) => {
     if (!can('product.import')) {
       throw new Error('You do not have permission to import products.');
     }
-    const result = await productsApi.import(rows);
+    if (stock.length > 0 && !can('stock.receive')) {
+      throw new Error('Loading opening stock needs the permission to receive goods.');
+    }
+    const result = await productsApi.import(rows, stock);
     setProducts((current) => {
       const importedIds = new Set(result.products.map((product) => product.id));
       const importedSkus = new Set(result.products.map((product) => product.sku.toLowerCase()));
@@ -1131,7 +1139,25 @@ export default function App() {
       });
       return [...reconciled, ...untouched];
     });
+    if (stock.length > 0) await refreshStockAt([...new Set(stock.map((line) => line.outletId))]);
     return result;
+  };
+
+  /** Re-read the server's figures for these stores and fold them into the catalogue. */
+  const refreshStockAt = async (outletIds: string[]) => {
+    const perStore = await Promise.all(outletIds.map((outletId) => stockApi.atOutlet(outletId).catch(() => [])));
+    setProducts((prev) => withStock(prev, perStore.flat(), outletIds));
+  };
+
+  /** Opening quantity, cost and reorder level for products already in the catalogue. */
+  const handleOpeningStock = async (
+    outletId: string,
+    lines: { productId: string; quantity?: number; unitCost?: number; reorderLevel?: number }[],
+  ) => {
+    if (!can('stock.receive')) throw new Error('Loading opening stock needs the permission to receive goods.');
+    const saved = await stockApi.opening(outletId, lines);
+    await refreshStockAt([outletId]);
+    return saved.length;
   };
 
   /**
@@ -1161,7 +1187,7 @@ export default function App() {
   // optional access rather than assuming a branch is already known.
   useEffect(() => {
     const outletId = currentOutlet?.id;
-    if (!outletId) return;
+    if (!outletId || outletId === ALL_STORES.id) return;
     void refreshTerminals(outletId);
   }, [currentOutlet?.id, refreshTerminals]);
 
@@ -1178,7 +1204,7 @@ export default function App() {
    * one; the caller passes nothing and the only till is used.
    */
   const handleStartShift = (openingFloat: number, terminalId?: string) => {
-    if (!currentOutlet) return;
+    if (!currentOutlet || !requireStore()) return;
     void refreshTerminals(currentOutlet.id)
       .then((tills) => {
         if (tills.length === 0) {
@@ -1208,6 +1234,7 @@ export default function App() {
    * up from.
    */
   const handleCreateTerminal = async (code: string, name: string) => {
+    if (currentOutlet.id === ALL_STORES.id) throw new Error('Choose a store in the header before adding a till.');
     const created = await terminalsApi.create(currentOutlet.id, code, name);
     await refreshTerminals(currentOutlet.id);
     return created;
@@ -1364,15 +1391,19 @@ export default function App() {
    * stock of the branch they had just left.
    */
   useEffect(() => {
-    if (!currentUser || !currentOutletId || currentOutletId === 'all-outlets') return;
+    if (!currentUser || !currentOutletId) return;
     let active = true;
-    stockApi.atOutlet(currentOutletId)
-      .then((levels) => {
-        if (active) setProducts((prev) => withStock(prev, levels, currentOutletId));
+    // "All stores" shows every branch's figures, so it reads every branch.
+    const scope = currentOutletId === ALL_STORES.id
+      ? outlets.map((outlet) => outlet.id)
+      : [currentOutletId];
+    Promise.all(scope.map((outletId) => stockApi.atOutlet(outletId).catch(() => [])))
+      .then((perStore) => {
+        if (active) setProducts((prev) => withStock(prev, perStore.flat(), scope));
       })
       .catch(() => { /* the catalogue keeps what it has; the next movement refetches */ });
     return () => { active = false; };
-  }, [currentUser?.id, currentOutletId]);
+  }, [currentUser?.id, currentOutletId, outlets]);
 
   // The 23:00 close happens on the server even if this browser is idle. Keep
   // the shell in step so it stops presenting the old drawer as active without
@@ -1773,7 +1804,7 @@ export default function App() {
         sidebarCollapsed={sidebarCollapsed}
         onToggleSidebar={() => setSidebarCollapsed(!sidebarCollapsed)}
         onOpenMobileMenu={() => setMobileMenuOpen(true)}
-        onOpenPos={() => can('pos.sell') && setPosOpen(true)}
+        onOpenPos={openPos}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSettings={() => setSettingsOpen(permissions.hasAny('settings.appearance', 'settings.terminal', 'settings.general'))}
         onOpenAddNew={handleOpenAddNew}
@@ -1793,7 +1824,7 @@ export default function App() {
           collapsed={sidebarCollapsed}
           activeTab={activeTab}
           onSelectTab={setActiveTab}
-          onOpenPos={() => can('pos.sell') && setPosOpen(true)}
+          onOpenPos={openPos}
           onOpenShift={() => (permissions.hasAny('shift.open', 'shift.close')) && setShiftModalOpen(true)}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
@@ -1838,8 +1869,8 @@ export default function App() {
               sales={sales}
               currentUser={currentUser}
               shiftInfo={shiftInfo}
-              onOpenPos={() => can('pos.sell') && setPosOpen(true)}
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenPos={openPos}
+              onOpenGoodsReceipt={openReceiving}
               onOpenShift={() => (permissions.hasAny('shift.open', 'shift.close')) && setShiftModalOpen(true)}
               onViewAllLowStock={() => setActiveTab('products')}
               onSelectOutlet={handleSelectOutlet}
@@ -1922,8 +1953,9 @@ export default function App() {
               suppliers={suppliers}
               onAddProduct={handleAddProduct}
               onUpdateProduct={handleUpdateProduct}
+              onOpeningStock={handleOpeningStock}
               onImportProducts={handleImportProducts}
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
               onToggleActive={handleToggleActive}
             />
@@ -1939,8 +1971,9 @@ export default function App() {
               mode="import"
               onAddProduct={handleAddProduct}
               onUpdateProduct={handleUpdateProduct}
+              onOpeningStock={handleOpeningStock}
               onImportProducts={handleImportProducts}
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
               onToggleActive={handleToggleActive}
             />
@@ -1956,8 +1989,9 @@ export default function App() {
               mode="setup"
               onAddProduct={handleAddProduct}
               onUpdateProduct={handleUpdateProduct}
+              onOpeningStock={handleOpeningStock}
               onImportProducts={handleImportProducts}
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
               onToggleActive={handleToggleActive}
             />
@@ -1973,8 +2007,9 @@ export default function App() {
               mode="bulk-price"
               onAddProduct={handleAddProduct}
               onUpdateProduct={handleUpdateProduct}
+              onOpeningStock={handleOpeningStock}
               onImportProducts={handleImportProducts}
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
               onToggleActive={handleToggleActive}
             />
@@ -1987,7 +2022,7 @@ export default function App() {
               movements={movements}
               currentOutlet={currentOutlet}
               outlets={outlets}
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
             />
           )}
@@ -2000,7 +2035,7 @@ export default function App() {
               currentOutlet={currentOutlet}
               outlets={outlets}
               mode="low-stock"
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
             />
           )}
@@ -2013,7 +2048,7 @@ export default function App() {
               currentOutlet={currentOutlet}
               outlets={outlets}
               mode="valuation"
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
             />
           )}
@@ -2026,7 +2061,7 @@ export default function App() {
               currentOutlet={currentOutlet}
               outlets={outlets}
               mode="exceptions"
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
             />
           )}
@@ -2039,7 +2074,7 @@ export default function App() {
               currentOutlet={currentOutlet}
               outlets={outlets}
               mode="count"
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
             />
           )}
@@ -2052,7 +2087,7 @@ export default function App() {
               currentOutlet={currentOutlet}
               outlets={outlets}
               mode="transfer"
-              onOpenGoodsReceipt={() => setGoodsReceiptModalOpen(true)}
+              onOpenGoodsReceipt={openReceiving}
               onOpenAdjustment={(product) => setAdjustmentTargetProduct(product)}
             />
           )}
@@ -2067,6 +2102,8 @@ export default function App() {
               onCommitReceipt={handleCommitReceipt}
               againstOrder={receivingAgainst}
               onClearOrder={() => setReceivingAgainst(null)}
+              startWith={receiveStart}
+              onStarted={() => setReceiveStart(null)}
             />
           )}
 
@@ -2127,7 +2164,7 @@ export default function App() {
               onAddSupplier={handleAddSupplier}
               onUpdateSupplier={handleUpdateSupplier}
               onSetSupplierActive={handleSetSupplierActive}
-              onReceiveStock={() => setGoodsReceiptModalOpen(true)}
+              onReceiveStock={() => openReceiving()}
               onReceiveAgainstOrder={(order) => {
                 setReceivingAgainst(order);
                 setActiveTab('goods-receipt');
@@ -2408,15 +2445,6 @@ export default function App() {
         currencySymbol={generalSettings.currencySymbol}
       />
 
-      {/* Goods Receipt (GRN) Modal (BR-4 Weighted Average Costing) */}
-      <GoodsReceiptModal
-        isOpen={goodsReceiptModalOpen}
-        onClose={() => setGoodsReceiptModalOpen(false)}
-        products={products}
-        currentOutlet={currentOutlet}
-        suppliers={suppliers}
-        onConfirmReceipt={handleConfirmReceipt}
-      />
 
       {/* Stock Adjustment Modal (FR-STK-07 Reason Codes) */}
       <StockAdjustmentModal
@@ -2454,7 +2482,7 @@ export default function App() {
         }}
         onOpenPos={() => {
           setSearchOpen(false);
-          if (can('pos.sell')) setPosOpen(true);
+          openPos();
         }}
         onOpenShift={() => {
           setSearchOpen(false);

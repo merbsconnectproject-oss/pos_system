@@ -493,9 +493,11 @@ class ReportControllerTest {
             openShift();
             String productId = stockedProduct(session, "Filter cart " + run, "10.00");
 
-            Map<String, Object> body = saleBody(productId, "1", "40.00");
+            // At the list price, so the only concession is the cart's: a lower
+            // price would itself be logged as a line discount.
+            Map<String, Object> body = saleBody(productId, "1", "60.00");
             body.put("cartDiscountPercent", "10");
-            body.put("payments", List.of(payment("cash", 3600L)));
+            body.put("payments", List.of(payment("cash", 5400L)));
             mvc.perform(session.authorise(post("/api/sales"))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(json.writeValueAsString(body)))

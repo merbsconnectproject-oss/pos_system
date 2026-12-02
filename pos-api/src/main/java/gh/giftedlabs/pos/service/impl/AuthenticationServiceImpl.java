@@ -143,9 +143,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             throw new AuthenticationFailedException(
                     Reason.ACCOUNT_DEACTIVATED, "This account has been deactivated.");
         }
-        if (!user.getOutletIds().contains(outletId)) {
-            throw new OutletNotPermittedException(outletId);
-        }
+        // place() refuses a store outside the user's choices — their own, or
+        // every store for someone who holds outlet.view_all.
         return place(user, outletId);
     }
 
@@ -311,6 +310,23 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         return true;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public boolean verifyOwnSecret(UUID userId, String secret) {
+        String throttleKey = "reauth:" + userId;
+        if (secret == null || secret.isBlank() || !loginAttempts.check(throttleKey).allowed()) return false;
+        Optional<User> found = users.findById(userId).filter(User::isActive);
+        boolean matches = found.isPresent()
+                && ((found.get().hasPin() && pinEncoder.matches(secret, found.get().getPinHash()))
+                    || passwordEncoder.matches(secret, found.get().getPasswordHash()));
+        if (!matches) {
+            loginAttempts.recordFailure(throttleKey);
+            return false;
+        }
+        loginAttempts.recordSuccess(throttleKey);
+        return true;
+    }
+
     /**
      * FR-AUTH-03. One assigned outlet places the user automatically; several
      * means the client must choose, and {@code mustChooseOutlet} says so rather
@@ -327,10 +343,20 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     }
 
     private SignInResult place(User user, UUID requestedOutletId) {
-        List<Outlet> assigned = outlets.findAllById(user.getOutletIds()).stream()
+        Set<String> permissions = user.resolvePermissions(roleGrants.current()).stream()
+                .map(Permission::code)
+                .collect(Collectors.toUnmodifiableSet());
+
+        List<Outlet> own = outlets.findAllById(user.getOutletIds()).stream()
                 .filter(Outlet::isActive)
                 .sorted(Comparator.comparing(Outlet::getName))
                 .toList();
+        // FR-OUT-06: someone who may see every store may also work in any of
+        // them. Offering only their assigned store left an owner set up in one
+        // shop with no way to switch to the others.
+        List<Outlet> assigned = permissions.contains(Permission.Codes.OUTLET_VIEW_ALL)
+                ? outlets.findAllByActiveTrueOrderByNameAsc()
+                : own;
 
         Outlet active = null;
         if (requestedOutletId != null) {
@@ -338,13 +364,12 @@ public class AuthenticationServiceImpl implements AuthenticationService {
                     .filter(outlet -> outlet.getId().equals(requestedOutletId))
                     .findFirst()
                     .orElseThrow(() -> new OutletNotPermittedException(requestedOutletId));
+        } else if (own.size() == 1) {
+            // Their own store is where they start, even when they could pick another.
+            active = own.getFirst();
         } else if (assigned.size() == 1) {
             active = assigned.getFirst();
         }
-
-        Set<String> permissions = user.resolvePermissions(roleGrants.current()).stream()
-                .map(Permission::code)
-                .collect(Collectors.toUnmodifiableSet());
 
         Set<String> roles = user.getRoles().stream()
                 .map(Role::key)

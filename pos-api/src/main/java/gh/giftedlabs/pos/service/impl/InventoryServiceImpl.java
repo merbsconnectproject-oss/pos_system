@@ -1,14 +1,17 @@
 package gh.giftedlabs.pos.service.impl;
 
 import gh.giftedlabs.pos.dto.MovementRequest;
+import gh.giftedlabs.pos.dto.OpeningStockRequest;
 import gh.giftedlabs.pos.dto.StockView;
 import gh.giftedlabs.pos.entity.InventoryMovement;
+import gh.giftedlabs.pos.entity.ProductOutlet;
 import gh.giftedlabs.pos.entity.StockLevel;
 import gh.giftedlabs.pos.exception.ApprovalRequiredException;
 import gh.giftedlabs.pos.exception.InsufficientStockException;
 import gh.giftedlabs.pos.exception.ProductNotFoundException;
 import gh.giftedlabs.pos.repository.InventoryMovementRepository;
 import gh.giftedlabs.pos.repository.OutletRepository;
+import gh.giftedlabs.pos.repository.ProductOutletRepository;
 import gh.giftedlabs.pos.repository.ProductRepository;
 import gh.giftedlabs.pos.repository.StockLevelRepository;
 import gh.giftedlabs.pos.rules.Costing;
@@ -22,11 +25,14 @@ import gh.giftedlabs.pos.service.AuthenticationService;
 import gh.giftedlabs.pos.service.SettingsService;
 import gh.giftedlabs.pos.service.UserService;
 import gh.giftedlabs.pos.service.InventoryService;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -47,6 +53,7 @@ public class InventoryServiceImpl implements InventoryService {
     private final InventoryMovementRepository movements;
     private final ProductRepository products;
     private final OutletRepository outlets;
+    private final ProductOutletRepository assignments;
     private final SettingsService settings;
     private final UserService staff;
     private final AuthenticationService authentication;
@@ -55,13 +62,14 @@ public class InventoryServiceImpl implements InventoryService {
 
     public InventoryServiceImpl(StockLevelRepository levels, InventoryMovementRepository movements,
                                 ProductRepository products, OutletRepository outlets,
-                                SettingsService settings, UserService staff,
+                                ProductOutletRepository assignments, SettingsService settings, UserService staff,
                                 AuthenticationService authentication,
                                 AuditService audit, Clock clock) {
         this.levels = levels;
         this.movements = movements;
         this.products = products;
         this.outlets = outlets;
+        this.assignments = assignments;
         this.settings = settings;
         this.staff = staff;
         this.authentication = authentication;
@@ -132,6 +140,14 @@ public class InventoryServiceImpl implements InventoryService {
 
         level.apply(delta, newAverage, clock.instant());
 
+        // Goods booked into a store mean that store carries the line. Without
+        // this a product received before anyone assigned it would sit on the
+        // shelf yet never be published to the shop's catalogue.
+        if ((request.type() == MovementType.RECEIPT || request.type() == MovementType.OPENING)
+                && !assignments.existsByProductIdAndOutletId(request.productId(), request.outletId())) {
+            assignments.save(new ProductOutlet(request.productId(), request.outletId(), clock.instant()));
+        }
+
         audit.record(actor.userId(), "STOCK_" + request.type().name(), "product", request.productId(),
                 Map.of("quantity", level.getQuantity().subtract(delta)),
                 Map.of("quantity", level.getQuantity(), "delta", delta,
@@ -171,6 +187,69 @@ public class InventoryServiceImpl implements InventoryService {
         }
 
         throw ApprovalRequiredException.adjustment(value, threshold);
+    }
+
+    @Override
+    @Transactional
+    public StockView opening(UUID productId, UUID outletId, BigDecimal quantity, BigDecimal unitCost,
+                             BigDecimal reorderLevel, PosPrincipal actor, String clientIp) {
+        if (!products.existsById(productId)) throw new ProductNotFoundException(productId);
+        if (!outlets.existsById(outletId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a store that exists");
+        }
+        boolean counted = quantity != null && quantity.signum() > 0;
+        if (counted && unitCost == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Enter a unit cost with every opening quantity");
+        }
+        if (!counted && unitCost != null && unitCost.signum() > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Enter the opening quantity that unit cost is for");
+        }
+
+        StockView result = null;
+        if (counted) {
+            if (movements.existsByProductIdAndOutletId(productId, outletId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, alreadyStocked(List.of(productId)));
+            }
+            // The store is the idempotency key: one opening per product per store.
+            result = record(new MovementRequest(productId, outletId, MovementType.OPENING, quantity, unitCost,
+                    null, "Opening stock", "OPENING_STOCK", outletId), actor, false, clientIp);
+        } else if (!assignments.existsByProductIdAndOutletId(productId, outletId)) {
+            assignments.save(new ProductOutlet(productId, outletId, clock.instant()));
+        }
+        if (reorderLevel != null) result = setReorderLevel(productId, outletId, reorderLevel, actor, clientIp);
+        return result != null ? result : at(productId, outletId);
+    }
+
+    @Override
+    @Transactional
+    public List<StockView> opening(OpeningStockRequest request, PosPrincipal actor, String clientIp) {
+        // Every product that is past its opening is named up front, so the
+        // operator fixes the sheet once rather than one refusal at a time.
+        List<UUID> stocked = request.lines().stream()
+                .filter(line -> line.quantity() != null && line.quantity().signum() > 0)
+                .map(OpeningStockRequest.Line::productId)
+                .filter(productId -> movements.existsByProductIdAndOutletId(productId, request.outletId()))
+                .toList();
+        if (!stocked.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, alreadyStocked(stocked));
+        }
+
+        List<StockView> saved = new ArrayList<>();
+        for (OpeningStockRequest.Line line : request.lines()) {
+            saved.add(opening(line.productId(), request.outletId(), line.quantity(), line.unitCost(),
+                    line.reorderLevel(), actor, clientIp));
+        }
+        return saved;
+    }
+
+    private String alreadyStocked(List<UUID> productIds) {
+        List<String> names = products.findAllById(productIds.stream().limit(5).toList()).stream()
+                .map(product -> product.getName()).toList();
+        String more = productIds.size() > names.size() ? " and %d more".formatted(productIds.size() - names.size()) : "";
+        return "%s already %s stock at this store%s. Add further stock through Goods Receipt."
+                .formatted(String.join(", ", names), productIds.size() == 1 ? "has" : "have", more);
     }
 
     @Override

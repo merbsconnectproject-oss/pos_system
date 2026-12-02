@@ -31,7 +31,9 @@ public record ProductView(
         List<SellingUnitView> sellingUnits,
         List<BarcodeView> barcodes,
         Instant createdAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        /** The stores that carry it — the {@code product_outlet} assignment. */
+        List<UUID> outletIds) {
 
     public record SellingUnitView(String name, BigDecimal conversionFactor, BigDecimal price, BigDecimal tradePrice) {
     }
@@ -39,7 +41,7 @@ public record ProductView(
     public record BarcodeView(String code, String unitName) {
     }
 
-    public static ProductView of(Product product) {
+    public static ProductView of(Product product, List<UUID> outletIds) {
         return new ProductView(
                 product.getId(),
                 product.getSku(),
@@ -62,6 +64,7 @@ public record ProductView(
                         .map(code -> new BarcodeView(code.getCode(), code.getUnitName()))
                         .toList(),
                 product.getCreatedAt(),
-                product.getUpdatedAt());
+                product.getUpdatedAt(),
+                List.copyOf(outletIds));
     }
 }

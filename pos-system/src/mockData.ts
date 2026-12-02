@@ -65,7 +65,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-chandelier-ring',
     name: 'Radiance Luxury Gold Crystal Ring Chandelier 80cm (Dimmable CCT)',
     sku: 'RAD-LGT-001',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Lighting & Lamps',
     brand: 'Radiance Architectural',
     barcodes: [
@@ -89,7 +89,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-downlight-15w',
     name: 'Radiance Deep-Anti-Glare COB Downlight 15W (Warm White 3000K)',
     sku: 'RAD-LGT-002',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Lighting & Lamps',
     brand: 'Radiance Pro',
     barcodes: [
@@ -115,7 +115,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-downlight-18w',
     name: 'Radiance Deep-Anti-Glare COB Downlight 18W (Cool White 4000K)',
     sku: 'RAD-LGT-003',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Lighting & Lamps',
     brand: 'Radiance Pro',
     barcodes: [
@@ -141,7 +141,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-magnetic-track',
     name: 'Radiance 3-Phase Magnetic Track Spotlight 20W (Matte Black 38°)',
     sku: 'RAD-LGT-004',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Lighting & Lamps',
     brand: 'Radiance Pro',
     barcodes: [
@@ -165,7 +165,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-wall-sconce',
     name: 'Radiance Smart RGB+CCT Ambient Wall Sconce (Dual Beam Up/Down)',
     sku: 'RAD-LGT-005',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Lighting & Lamps',
     brand: 'Radiance SmartHome',
     barcodes: [
@@ -189,7 +189,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-floodlight-100w',
     name: 'Radiance IP66 Exterior Architectural Facade Floodlight 100W',
     sku: 'RAD-LGT-006',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Lighting & Lamps',
     brand: 'Radiance HeavyDuty',
     barcodes: [
@@ -213,7 +213,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-rad-solar-street-300w',
     name: 'Radiance Integrated Solar LED Street Luminaire 300W with PIR',
     sku: 'RAD-SOL-001',
-    outletId: 'radiance-lighting',
+    outletIds: ['radiance-lighting'],
     category: 'Solar & Inverters',
     brand: 'Radiance SolarTech',
     barcodes: [
@@ -241,7 +241,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-drill',
     name: 'Ingco 850W Heavy Duty Impact Drill Kit (13mm Chuck)',
     sku: 'INC-TLS-001',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Power Tools & Machinery',
     brand: 'Ingco Tools',
     barcodes: [
@@ -265,7 +265,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-grinder',
     name: 'Total Tools 115mm Angle Grinder 750W Industrial',
     sku: 'INC-TLS-002',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Power Tools & Machinery',
     brand: 'Total Tools',
     barcodes: [
@@ -289,7 +289,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-pnt20',
     name: 'Crown Weather-Shield Exterior Acrylic Paint (20L Drum)',
     sku: 'INC-PNT-020',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Paints & Adhesives',
     brand: 'Crown Paints',
     barcodes: [
@@ -313,7 +313,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-pnt4',
     name: 'Coral Super Gloss Enamel Brilliant White (4L Gallon)',
     sku: 'INC-PNT-004',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Paints & Adhesives',
     brand: 'Coral Paints',
     barcodes: [
@@ -337,7 +337,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-pipe',
     name: 'Polytank PVC High-Pressure Water Pipe 1" (32mm) PN16 (6m)',
     sku: 'INC-PLM-032',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Plumbing & Sanitary',
     brand: 'Polytank Ghana',
     barcodes: [
@@ -363,7 +363,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-valve',
     name: 'Pegler Heavy Duty Solid Brass Gate Valve 1" (Full Bore)',
     sku: 'INC-PLM-001',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Plumbing & Sanitary',
     brand: 'Pegler Valves',
     barcodes: [
@@ -387,7 +387,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-hammer',
     name: 'Stanley 24oz Anti-Vibe Steel Claw Hammer',
     sku: 'INC-TLS-024',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Hand Tools & Hardware',
     brand: 'Stanley Tools',
     barcodes: [
@@ -411,7 +411,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-nails',
     name: 'Galvanized Spiral Roofing Nails with Washers (25kg Bag)',
     sku: 'INC-FAS-025',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Fasteners & Fixings',
     brand: 'Fischer Fixings',
     barcodes: [
@@ -437,7 +437,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-anchors',
     name: 'Fischer M8 Hardened Steel Wall Anchors & Plugs (Box of 100)',
     sku: 'INC-FAS-008',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Fasteners & Fixings',
     brand: 'Fischer Fixings',
     barcodes: [
@@ -461,7 +461,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-helmet',
     name: 'Delta Plus Industrial Site Safety Helmet & High-Vis Vest Set',
     sku: 'INC-SAF-001',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Building & Site Safety',
     brand: 'Delta Plus',
     barcodes: [
@@ -485,7 +485,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-seal',
     name: 'Sika Multi-Seal Self-Adhesive Waterproofing Flashing Tape 10m',
     sku: 'INC-BLD-010',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Building & Site Safety',
     brand: 'Sika Construction',
     barcodes: [
@@ -509,7 +509,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-inc-tape',
     name: 'Stanley FatMax 8m/26ft Heavy Duty Metric Tape Measure',
     sku: 'INC-TLS-008',
-    outletId: 'inco-hardware',
+    outletIds: ['inco-hardware'],
     category: 'Hand Tools & Hardware',
     brand: 'Stanley Tools',
     barcodes: [
@@ -538,7 +538,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-cab250',
     name: 'Nexans 2.5mm² Twin & Earth Pure Copper Cable',
     sku: 'APX-CAB-250',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Cables & Wires',
     brand: 'Nexans Cables',
     barcodes: [
@@ -564,7 +564,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-cab150r',
     name: 'Tropical Cable 1.5mm² Single Core Conduit Wire (Red)',
     sku: 'APX-CAB-150R',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Cables & Wires',
     brand: 'Tropical Cable (TCCL)',
     barcodes: [
@@ -590,7 +590,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-arm016',
     name: 'Nexans 16mm² 4-Core Armoured Underground Copper Cable',
     sku: 'APX-ARM-016',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Cables & Wires',
     brand: 'Nexans Cables',
     barcodes: [
@@ -616,7 +616,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-skt013',
     name: 'Schneider Electric 13A Single Switched Socket Outlet',
     sku: 'APX-SKT-013',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Switches & Sockets',
     brand: 'Schneider Electric',
     barcodes: [
@@ -642,7 +642,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-sw2',
     name: 'Schneider Vivace 2-Gang 1-Way Flush Wall Switch 10A',
     sku: 'APX-SKT-022',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Switches & Sockets',
     brand: 'Schneider Electric',
     barcodes: [
@@ -666,7 +666,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-brk063',
     name: 'Schneider Electric 63A 4-Pole MCB Main Circuit Breaker',
     sku: 'APX-BRK-063',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Protection & Breakers',
     brand: 'Schneider Electric',
     barcodes: [
@@ -690,7 +690,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-db008',
     name: 'ABB 8-Way SPN Flush Distribution Board with Busbar',
     sku: 'APX-DB-008',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Protection & Breakers',
     brand: 'ABB Electrification',
     barcodes: [
@@ -714,7 +714,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-mtr001',
     name: 'Clou Single Phase Prepaid Split Energy Meter STS Certified',
     sku: 'APX-MTR-001',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Protection & Breakers',
     brand: 'Clou Electrical',
     barcodes: [
@@ -738,7 +738,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-cnd020',
     name: 'Polytank Heavy Duty PVC Conduit Pipe 20mm (3m Length)',
     sku: 'APX-CND-020',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Conduits & Trunking',
     brand: 'Polytank Pipes',
     barcodes: [
@@ -764,7 +764,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-trk050',
     name: 'Marshall-Tufflex Maxi PVC Cable Trunking 50x50mm (3m Length)',
     sku: 'APX-TRK-050',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Conduits & Trunking',
     brand: 'Marshall-Tufflex',
     barcodes: [
@@ -788,7 +788,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-lgt100',
     name: 'Philips Optima LED Floodlight 100W IP65 Outdoor Daylight',
     sku: 'APX-LGT-100',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Lighting & Lamps',
     brand: 'Philips Optima',
     barcodes: [
@@ -812,7 +812,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-erd058',
     name: 'Furse Copper Bonded Earth Rod 5/8" x 4ft with Brass Clamp',
     sku: 'APX-ERD-058',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Protection & Breakers',
     brand: 'Furse Grounding',
     barcodes: [
@@ -836,7 +836,7 @@ export const INITIAL_PRODUCTS: Product[] = [
     id: 'prod-apx-slr005',
     name: 'Felicity Solar 5kVA 48V Pure Sine Wave Hybrid Solar Inverter',
     sku: 'APX-SLR-005',
-    outletId: 'apex-electricals',
+    outletIds: ['apex-electricals'],
     category: 'Solar & Inverters',
     brand: 'Felicity Solar',
     barcodes: [

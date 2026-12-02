@@ -81,16 +81,28 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
     @Override
     @Transactional
     public GoodsReceiptView receive(GoodsReceiptRequest request, PosPrincipal actor, String clientIp) {
-        Supplier supplier = suppliers.findById(request.supplierId())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No such supplier"));
-        if (!supplier.isActive()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "%s is retired. Restore the supplier before receiving against it.".formatted(supplier.getName()));
+        // Against an order the supplier is the order's, so a delivery booked
+        // from the order screen need not name it again.
+        UUID supplierId = request.supplierId();
+        if (supplierId == null && request.purchaseOrderId() != null) {
+            supplierId = purchaseOrders.findById(request.purchaseOrderId())
+                    .map(PurchaseOrder::getSupplierId).orElse(null);
+        }
+
+        // Optional: market purchases and owner top-ups have nobody on file.
+        Supplier supplier = null;
+        if (supplierId != null) {
+            supplier = suppliers.findById(supplierId)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No such supplier"));
+            if (!supplier.isActive()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "%s is retired. Restore the supplier before receiving against it.".formatted(supplier.getName()));
+            }
         }
 
         PurchaseOrder against = orderFor(request, supplier);
 
-        GoodsReceipt receipt = new GoodsReceipt(request.outletId(), supplier.getId(),
+        GoodsReceipt receipt = new GoodsReceipt(request.outletId(), supplierId,
                 against == null ? null : against.getId(),
                 blankToNull(request.reference()), blankToNull(request.note()), actor.userId());
 
@@ -113,7 +125,7 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
         List<GoodsReceiptView.Line> results = postMovements(saved, actor, false, clientIp);
 
         Map<String, Object> recorded = new java.util.LinkedHashMap<>();
-        recorded.put("supplier", supplier.getName());
+        recorded.put("supplier", supplierName(supplier));
         recorded.put("reference", saved.getReference() == null ? "" : saved.getReference());
         recorded.put("lines", results.size());
         if (against != null) recorded.put("purchaseOrder", against.getNumber());
@@ -133,7 +145,7 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
             orders.noteDelivery(against.getId(), actor, clientIp);
         }
 
-        return view(saved, supplier.getName(), results, false);
+        return view(saved, supplierName(supplier), results, false);
     }
 
     /**
@@ -158,7 +170,7 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
                             : "%s is closed. Book the delivery in without an order."
                                     .formatted(order.getNumber()));
         }
-        if (!order.getSupplierId().equals(supplier.getId())) {
+        if (supplier == null || !order.getSupplierId().equals(supplier.getId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "%s was raised with a different supplier".formatted(order.getNumber()));
         }
@@ -189,7 +201,8 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This receipt has already been reversed");
         }
 
-        Supplier supplier = suppliers.findById(original.getSupplierId()).orElseThrow();
+        Supplier supplier = original.getSupplierId() == null ? null
+                : suppliers.findById(original.getSupplierId()).orElse(null);
 
         GoodsReceipt reversal = new GoodsReceipt(original.getOutletId(), original.getSupplierId(),
                 "REV-" + (original.getReference() == null ? shortId(original.getId()) : original.getReference()),
@@ -206,7 +219,7 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
 
         audit.record(actor.userId(), "GOODS_RECEIPT_REVERSED", "goods_receipt", saved.getId(),
                 Map.of("reverses", original.getId().toString()),
-                Map.of("supplier", supplier.getName(), "lines", results.size()),
+                Map.of("supplier", supplierName(supplier), "lines", results.size()),
                 saved.getOutletId(), null, clientIp);
 
         // A reversal does not reopen the order it delivered against. The lifecycle
@@ -224,7 +237,7 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
                             order.getOutletId(), null, clientIp));
         }
 
-        return view(saved, supplier.getName(), results, false);
+        return view(saved, supplierName(supplier), results, false);
     }
 
     @Override
@@ -299,8 +312,8 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
     }
 
     private GoodsReceiptView summary(GoodsReceipt receipt, UUID productFilter) {
-        String supplierName = suppliers.findById(receipt.getSupplierId())
-                .map(Supplier::getName).orElse("(removed)");
+        String supplierName = receipt.getSupplierId() == null ? NO_SUPPLIER
+                : suppliers.findById(receipt.getSupplierId()).map(Supplier::getName).orElse("(removed)");
 
         List<GoodsReceiptView.Line> lines = receipt.getLines().stream()
                 .filter(line -> productFilter == null || line.getProductId().equals(productFilter))
@@ -326,7 +339,14 @@ public class GoodsReceiptServiceImpl implements GoodsReceiptService {
                 null, receipt.getReversesId(), reversed, total, lines);
     }
 
-    private String shortId(UUID id) { return id.toString().substring(0, 8).toUpperCase(); }
+    /** How a receipt with nobody on file is named on screens, exports and the audit log. */
+    private static final String NO_SUPPLIER = "No supplier";
+
+    private static String supplierName(Supplier supplier) {
+        return supplier == null ? NO_SUPPLIER : supplier.getName();
+    }
+
+        private String shortId(UUID id) { return id.toString().substring(0, 8).toUpperCase(); }
 
     private String blankToNull(String value) {
         if (value == null) return null;

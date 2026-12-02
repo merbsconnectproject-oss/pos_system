@@ -47,23 +47,57 @@ export function afterCustomerRate(price: number, discountRate = 0): number {
   return roundMoney(price * (1 - discountRate / 100));
 }
 
+/** FR-PRICE-03: what one branch charges where it differs; absent means the shared price. */
+export interface BranchPrice {
+  retailPrice?: number | null;
+  tradePrice?: number | null;
+  floorPrice?: number | null;
+}
+
 /**
- * FR-PRICE-04 · FR-PRICE-05: what this customer pays for one of this unit.
+ * FR-PRICE-03 · 04 · 05 · BR-10: what this customer is entitled to pay for one
+ * of this unit — the same rule as `Pricing.entitledUnitPrice` on the server,
+ * which records anything charged below it as a discount.
  *
- * <p>The level first, then their agreed rate on top of it. The two stack by
- * design: the level is what a kind of customer pays, the rate is the deal this
- * particular one was given.
+ * <p>The level's price first — the branch's where it set one. A pack with its
+ * own price keeps it; the single unit follows the branch. Then the customer's
+ * agreed rate, which stops at the floor rather than going under it. A listed
+ * price already under the floor is left alone.
  */
 export function unitPriceFor(
-  product: Pick<Product, 'retailPrice' | 'tradePrice'>,
+  product: Pick<Product, 'retailPrice' | 'tradePrice'> & { floorPrice?: number },
   unit: { price?: number; tradePrice?: number; conversionFactor: number },
   customer: Customer | null,
+  branch?: BranchPrice | null,
 ): number {
-  const base = priceLevelFor(customer) === 'TRADE'
-    ? unit.tradePrice ?? product.tradePrice * unit.conversionFactor
-    : unit.price ?? product.retailPrice * unit.conversionFactor;
+  const trade = priceLevelFor(customer) === 'TRADE';
+  const factor = unit.conversionFactor;
+  const retail = branch?.retailPrice ?? product.retailPrice;
+  const tradePrice = branch?.tradePrice ?? product.tradePrice;
+  const branchPrice = trade ? branch?.tradePrice : branch?.retailPrice;
 
-  return afterCustomerRate(base, customer?.discountRate ?? 0);
+  const listed = roundMoney(
+    factor === 1 && branchPrice != null
+      ? branchPrice
+      : trade
+        ? unit.tradePrice ?? tradePrice * factor
+        : unit.price ?? retail * factor,
+  );
+
+  const rated = afterCustomerRate(listed, customer?.discountRate ?? 0);
+  const floor = floorFor(product, factor, branch);
+  if (floor !== null && listed >= floor && rated < floor) return floor;
+  return rated;
+}
+
+/** BR-10: the lowest price for one of this unit without approval, at this branch. */
+export function floorFor(
+  product: { floorPrice?: number },
+  conversionFactor: number,
+  branch?: BranchPrice | null,
+): number | null {
+  const floor = branch?.floorPrice ?? product.floorPrice;
+  return floor == null ? null : roundMoney(floor * conversionFactor);
 }
 
 /**

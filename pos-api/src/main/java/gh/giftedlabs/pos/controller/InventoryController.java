@@ -4,6 +4,7 @@ import gh.giftedlabs.pos.security.OutletAccessGuard;
 
 import gh.giftedlabs.pos.dto.MovementRequest;
 import gh.giftedlabs.pos.dto.MovementView;
+import gh.giftedlabs.pos.dto.OpeningStockRequest;
 import gh.giftedlabs.pos.dto.StockView;
 import gh.giftedlabs.pos.rules.MovementType;
 import gh.giftedlabs.pos.rules.Permission;
@@ -118,6 +119,20 @@ public class InventoryController {
         }
 
         return inventory.record(body, actor, has(authentication, Permission.Codes.STOCK_OVERSELL), clientIp(request));
+    }
+
+    /**
+     * Opening stock for a catalogue that was set up without counting the shelf:
+     * quantity, cost and reorder level for many products at one store, in one
+     * commit instead of a goods receipt per product.
+     */
+    @PostMapping("/opening")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.STOCK_RECEIVE + "')")
+    public List<StockView> opening(@Valid @RequestBody OpeningStockRequest body,
+                                   @AuthenticationPrincipal PosPrincipal actor,
+                                   Authentication authentication, HttpServletRequest request) {
+        outletAccess.assertVisible(body.outletId());
+        return costFiltered(inventory.opening(body, actor, clientIp(request)), authentication);
     }
 
     @PutMapping("/product/{productId}/outlet/{outletId}/reorder-level")

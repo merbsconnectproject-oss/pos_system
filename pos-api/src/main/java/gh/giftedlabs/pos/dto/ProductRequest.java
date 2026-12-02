@@ -42,7 +42,20 @@ public record ProductRequest(
         @Size(max = 500) String imageUrl,
 
         @Valid List<SellingUnitRequest> sellingUnits,
-        @Valid List<BarcodeRequest> barcodes) {
+        @Valid List<BarcodeRequest> barcodes,
+
+        /**
+         * The stores that carry this product. Null leaves an existing product's
+         * assignment alone and puts a new one in the creator's store; an empty
+         * list is a product no store carries yet.
+         */
+        @Size(max = 500) List<@NotNull UUID> outletIds) {
+
+    /** The same request with a different store assignment; null leaves it alone. */
+    public ProductRequest withOutletIds(List<UUID> stores) {
+        return new ProductRequest(sku, name, description, category, brand, supplierId, baseUnit,
+                retailPrice, tradePrice, floorPrice, imageUrl, sellingUnits, barcodes, stores);
+    }
 
     /** FR-UOM-02/04. */
     public record SellingUnitRequest(

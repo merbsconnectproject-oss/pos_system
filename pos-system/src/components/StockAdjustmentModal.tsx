@@ -23,9 +23,8 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
 
   if (!isOpen || !product) return null;
 
-  const outletId = (product.outletId && product.outletId !== 'all-outlets')
-    ? product.outletId
-    : (currentOutlet.id === 'all-outlets' ? 'inco-hardware' : currentOutlet.id);
+  // Adjustments happen in the store chosen in the header; App refuses them in "All stores".
+  const outletId = currentOutlet.id;
   const currentStock = product.stock[outletId] || 0;
   const actualCountNum = parseFloat(actualCount) || 0;
   const variance = actualCount === '' ? 0 : actualCountNum - currentStock;

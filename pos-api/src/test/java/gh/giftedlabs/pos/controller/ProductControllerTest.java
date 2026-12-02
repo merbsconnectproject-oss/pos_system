@@ -395,6 +395,158 @@ class ProductControllerTest {
                     .andExpect(jsonPath("$.products[0].sku").value("P" + run.substring(0, 5) + "-CAB-001"))
                     .andExpect(jsonPath("$.products[1].sku").value("P" + run.substring(0, 5) + "-CAB-002"));
         }
+
+        @Test
+        @DisplayName("an import larger than one page is listed in full, page by page")
+        void listsMoreThanOnePage() throws Exception {
+            Session session = signIn();
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (int i = 0; i < 205; i++) {
+                Map<String, Object> row = cable("BULK-" + run + "-" + i);
+                row.put("name", "Bulkline " + run + " " + i);
+                row.put("barcodes", List.of());
+                rows.add(row);
+            }
+            mvc.perform(session.authorise(post("/api/products/import"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("products", rows))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.created").value(205));
+
+            mvc.perform(session.authorise(get("/api/products"))
+                            .param("q", "Bulkline " + run).param("size", "200").param("page", "0"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content.length()").value(200))
+                    .andExpect(jsonPath("$.last").value(false));
+            mvc.perform(session.authorise(get("/api/products"))
+                            .param("q", "Bulkline " + run).param("size", "200").param("page", "1"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.content.length()").value(5))
+                    .andExpect(jsonPath("$.last").value(true));
+        }
+
+        @Test
+        @DisplayName("loads opening quantity and cost with the catalogue, at the store each row names")
+        void loadsOpeningStock() throws Exception {
+            Session session = signIn();
+            UUID home = homeOutlet();
+            UUID annex = outlets.save(new Outlet("Q" + run.substring(0, 5), "Annex " + run)).getId();
+            Map<String, Object> first = cable(null);
+            first.put("barcodes", List.of());
+            first.put("outletIds", List.of(home));
+            Map<String, Object> second = cable(null);
+            second.put("name", "Second cable " + run);
+            second.put("barcodes", List.of());
+            second.put("outletIds", List.of(annex));
+
+            MvcResult result = mvc.perform(session.authorise(post("/api/products/import"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("products", List.of(first, second),
+                                    "stock", List.of(
+                                            Map.of("row", 0, "outletId", home, "quantity", "40",
+                                                    "unitCost", "9.50", "reorderLevel", "5"),
+                                            Map.of("row", 1, "outletId", annex, "quantity", "12",
+                                                    "unitCost", "10.00"))))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.products[0].outletIds[0]").value(home.toString()))
+                    .andExpect(jsonPath("$.products[1].outletIds[0]").value(annex.toString()))
+                    .andReturn();
+            String firstId = json.readTree(result.getResponse().getContentAsString())
+                    .at("/products/0/id").asText();
+
+            mvc.perform(session.authorise(get("/api/stock/outlet/" + home)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[?(@.productId == '%s')].quantity".formatted(firstId)).value(40.0))
+                    .andExpect(jsonPath("$[?(@.productId == '%s')].averageCost".formatted(firstId)).value(9.5))
+                    .andExpect(jsonPath("$[?(@.productId == '%s')].reorderLevel".formatted(firstId)).value(5.0));
+        }
+
+        @Test
+        @DisplayName("refuses the whole file when a row's product is already stocked at that store")
+        void refusesOpeningOverExistingStock() throws Exception {
+            Session session = signIn();
+            UUID home = homeOutlet();
+            String sku = "STOCKED-" + run;
+            String productId = create(session, cable(sku));
+            openingStock(session, home, productId, "3", "8.00").andExpect(status().isOk());
+
+            Map<String, Object> again = cable(sku);
+            again.put("barcodes", List.of());
+            Map<String, Object> fresh = cable(null);
+            fresh.put("name", "Never committed " + run);
+            fresh.put("barcodes", List.of());
+
+            mvc.perform(session.authorise(post("/api/products/import"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("products", List.of(fresh, again),
+                                    "stock", List.of(Map.of("row", 1, "outletId", home,
+                                            "quantity", "5", "unitCost", "8.00"))))))
+                    .andExpect(status().isConflict());
+
+            mvc.perform(session.authorise(get("/api/products")).param("q", "Never committed " + run))
+                    .andExpect(jsonPath("$.content.length()").value(0));
+        }
+    }
+
+    @Nested
+    @DisplayName("stores and opening stock")
+    class Stores {
+
+        @Test
+        @DisplayName("a new product is carried by the creator's store unless told otherwise")
+        void defaultsToTheCreatorsStore() throws Exception {
+            Session session = signIn();
+            String productId = create(session, cable(null));
+
+            mvc.perform(session.authorise(get("/api/products/" + productId)))
+                    .andExpect(jsonPath("$.outletIds.length()").value(1))
+                    .andExpect(jsonPath("$.outletIds[0]").value(homeOutlet().toString()));
+        }
+
+        @Test
+        @DisplayName("an edit replaces the stores that carry the product")
+        void replacesTheAssignment() throws Exception {
+            Session session = signIn();
+            String productId = create(session, cable(null));
+            UUID annex = outlets.save(new Outlet("R" + run.substring(0, 5), "Annex " + run)).getId();
+            Map<String, Object> body = cable(null);
+            body.put("outletIds", List.of(annex));
+
+            mvc.perform(session.authorise(put("/api/products/" + productId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.outletIds.length()").value(1))
+                    .andExpect(jsonPath("$.outletIds[0]").value(annex.toString()));
+        }
+
+        @Test
+        @DisplayName("opening stock for existing products is one commit, and only once per store")
+        void opensStockOnce() throws Exception {
+            Session session = signIn();
+            UUID home = homeOutlet();
+            String productId = create(session, cable(null));
+
+            openingStock(session, home, productId, "25", "6.40")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].quantity").value(25.0))
+                    .andExpect(jsonPath("$[0].averageCost").value(6.4));
+            openingStock(session, home, productId, "25", "6.40")
+                    .andExpect(status().isConflict());
+        }
+
+        @Test
+        @DisplayName("an opening quantity needs its cost")
+        void needsACost() throws Exception {
+            Session session = signIn();
+            String productId = create(session, cable(null));
+
+            mvc.perform(session.authorise(post("/api/stock/opening"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("outletId", homeOutlet(),
+                                    "lines", List.of(Map.of("productId", productId, "quantity", "4"))))))
+                    .andExpect(status().isBadRequest());
+        }
     }
 
     @Nested
@@ -441,6 +593,18 @@ class ProductControllerTest {
                 Map.of("code", "900" + run + "1", "unitName", "Metre"),
                 Map.of("code", "900" + run + "2", "unitName", "Drum 100m")));
         return body;
+    }
+
+    private UUID homeOutlet() {
+        return users.findByUsernameOrEmail(ownerName).orElseThrow().getOutletIds().iterator().next();
+    }
+
+    private org.springframework.test.web.servlet.ResultActions openingStock(
+            Session session, UUID outletId, String productId, String quantity, String unitCost) throws Exception {
+        return mvc.perform(session.authorise(post("/api/stock/opening"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("outletId", outletId, "lines", List.of(
+                        Map.of("productId", productId, "quantity", quantity, "unitCost", unitCost))))));
     }
 
     private String create(Session session, Map<String, Object> body) throws Exception {

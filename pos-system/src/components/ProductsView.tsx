@@ -28,7 +28,9 @@ import {
   X,
 } from 'lucide-react';
 import { Outlet, Product, Supplier } from '../types';
-import { pricingApi, productsApi, type CostHistoryWire, type PriceHistoryWire, type PurchaseHistoryWire } from '../productsApi';
+import { pricingApi, productsApi, type CostHistoryWire, type ImportStockLine, type PriceHistoryWire, type PurchaseHistoryWire } from '../productsApi';
+import { carriedAt, homeStore } from '../productStores';
+import { OpeningStockPanel, type OpeningStockLine } from './OpeningStockPanel';
 import type { PermissionSet } from '../permissions';
 import {
   allBarcodes, barcodeForUnit, generateInternalBarcode, isValidEan13, makeBarcodes, primaryBarcode,
@@ -40,6 +42,7 @@ import {
   guessMapping,
   parseDelimited,
   rowsToProducts,
+  rowsToStock,
   validateRows,
   type ColumnMapping,
   type ParsedFile,
@@ -58,9 +61,11 @@ interface ProductsViewProps {
   currentOutlet: Outlet;
   outlets?: Outlet[];
   suppliers?: Supplier[];
-  onAddProduct: (product: Product) => void;
-  onUpdateProduct?: (product: Product) => void;
-  onImportProducts: (products: Product[]) => Promise<{ created: number; updated: number; products: Product[] }>;
+  /** `figuresAt` is the store the form's stock, cost and reorder level are for. */
+  onAddProduct: (product: Product, figuresAt?: string) => void;
+  onUpdateProduct?: (product: Product, figuresAt?: string) => void;
+  onImportProducts: (products: Product[], stock?: ImportStockLine[]) => Promise<{ created: number; updated: number; products: Product[] }>;
+  onOpeningStock?: (outletId: string, lines: OpeningStockLine[]) => Promise<number>;
   onOpenGoodsReceipt: (productId?: string) => void;
   onOpenAdjustment: (product: Product) => void;
   onToggleActive: (productId: string) => void;
@@ -72,10 +77,15 @@ interface ProductsViewProps {
 const formatMoney = (amount: number) => `GH₵ ${amount.toFixed(2)}`;
 
 const stockKeyFor = (product: Product, currentOutlet: Outlet) =>
-  product.outletId || (currentOutlet.id === 'all-outlets' ? Object.keys(product.stock)[0] : currentOutlet.id);
+  currentOutlet.id === 'all-outlets'
+    ? product.outletIds?.[0] || Object.keys(product.stock)[0]
+    : currentOutlet.id;
 
 type ProductForm = {
+  /** The store the opening stock, cost and reorder level below are for. */
   storeId: string;
+  /** The stores that carry the product. */
+  storeIds: string[];
   name: string;
   sku: string;
   barcode: string;
@@ -97,6 +107,7 @@ type ProductForm = {
 
 const emptyProductForm: ProductForm = {
   storeId: '',
+  storeIds: [],
   name: '',
   sku: '',
   barcode: '',
@@ -123,6 +134,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   suppliers = [],
   onAddProduct,
   onUpdateProduct,
+  onOpeningStock,
   onImportProducts,
   onOpenGoodsReceipt,
   onOpenAdjustment,
@@ -140,7 +152,18 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const canAdjustStock = permissions.has('stock.adjust');
   const [activeMode, setActiveMode] = useState<ProductMode>(mode);
   const realOutlets = outlets.filter((outlet) => outlet.id !== 'all-outlets');
-  const defaultStore = currentOutlet.id !== 'all-outlets' ? currentOutlet.id : realOutlets[0]?.id || 'inco-hardware';
+  const defaultStore = currentOutlet.id !== 'all-outlets' ? currentOutlet.id : realOutlets[0]?.id || '';
+  // FR-OUT-06: the assignment is replaced as a whole, so only someone who sees
+  // every store may change it; the server ignores it from anyone else.
+  const canAssignStores = permissions.has('outlet.view_all');
+  const defaultStores = currentOutlet.id === 'all-outlets' ? realOutlets.map((outlet) => outlet.id) : [currentOutlet.id];
+  const storeName = (id: string) => realOutlets.find((outlet) => outlet.id === id)?.name || 'Unknown store';
+  const storesLabel = (product: Product) => {
+    const ids = product.outletIds || [];
+    if (ids.length === 0) return 'No store set: sold everywhere';
+    if (realOutlets.length > 1 && realOutlets.every((outlet) => ids.includes(outlet.id))) return 'All stores';
+    return ids.map(storeName).join(', ');
+  };
 
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -167,6 +190,19 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [importResult, setImportResult] = useState<{ created: number; updated: number; skipped: number } | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importCommitting, setImportCommitting] = useState(false);
+  // Which stores the file's products go to, and where its opening stock is counted.
+  const [importStoreScope, setImportStoreScope] = useState<string>(currentOutlet.id === 'all-outlets' ? 'all' : currentOutlet.id);
+  const [importStockStore, setImportStockStore] = useState<string>(currentOutlet.id === 'all-outlets' ? '' : currentOutlet.id);
+  const STOCK_FIELDS = ['openingQuantity', 'unitCost', 'reorderLevel'] as const;
+  const importFields = IMPORT_FIELDS.filter((field) =>
+    canReceiveStock || !(STOCK_FIELDS as readonly string[]).includes(field.key));
+  const importScope = useMemo(() => ({
+    stores: realOutlets.map((outlet) => ({ id: outlet.id, name: outlet.name, code: outlet.receiptPrefix })),
+    defaultStores: importStoreScope === 'all' ? realOutlets.map((outlet) => outlet.id) : [importStoreScope],
+    stockStore: importStockStore || undefined,
+    // `outlets`, not the filtered copy, which is a new array every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [importStockStore, importStoreScope, outlets]);
   const [bulkPercent, setBulkPercent] = useState(5);
   // FR-PROD-05 · FR-UOM-01: the lists are the server's. They were local state
   // seeded from hard-coded arrays, so every add, rename and retire died on
@@ -264,10 +300,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const filteredProducts = useMemo(() => {
     const terms = searchTerm.toLowerCase().split(/\s+/).filter(Boolean);
     return products.filter((product) => {
-      if (currentOutlet.id !== 'all-outlets' && product.outletId && product.outletId !== 'all-outlets' && product.outletId !== currentOutlet.id) {
-        return false;
-      }
-      if (currentOutlet.id === 'all-outlets' && storeFilter !== 'all' && product.outletId !== storeFilter) return false;
+      if (!carriedAt(product, currentOutlet.id)) return false;
+      if (currentOutlet.id === 'all-outlets' && storeFilter !== 'all' && !carriedAt(product, storeFilter)) return false;
       if (categoryFilter !== 'All' && product.category !== categoryFilter) return false;
       if (brandFilter !== 'All' && product.brand !== brandFilter) return false;
 
@@ -308,7 +342,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   const startCreate = () => {
     if (!canCreateProduct) return;
-    setForm(emptyProductForm);
+    setForm({ ...emptyProductForm, storeId: defaultStore, storeIds: defaultStores });
     setEditingProduct(null);
     setAddModalOpen(true);
   };
@@ -317,7 +351,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     if (!canEditProduct) return;
     const key = stockKeyFor(product, currentOutlet);
     setForm({
-      storeId: product.outletId || defaultStore,
+      storeId: homeStore(product, defaultStore),
+      storeIds: product.outletIds?.length ? product.outletIds : defaultStores,
       name: product.name,
       sku: product.sku,
       barcode: primaryBarcode(product),
@@ -343,7 +378,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const submitProduct = (event: React.FormEvent) => {
     event.preventDefault();
     if (editingProduct ? !canEditProduct : !canCreateProduct) return;
-    if (!form.storeId || !form.category || !form.baseUnit) return;
+    if (!form.storeId || form.storeIds.length === 0 || !form.category || !form.baseUnit) return;
     const barcode = form.barcode.trim();
     const retailPrice = Number(form.retailPrice) || 0;
     const tradePrice = Number(form.tradePrice) || 0;
@@ -370,7 +405,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       id: editingProduct?.id || `prod-${Date.now()}`,
       name: form.name.trim(),
       sku: form.sku.trim().toUpperCase(),
-      outletId: form.storeId,
+      // Sent only by someone allowed to change it; otherwise left as it is.
+      outletIds: canAssignStores || !editingProduct ? form.storeIds : undefined,
       category: form.category,
       brand: form.brand.trim() || 'Generic',
       description: form.description.trim(),
@@ -395,8 +431,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       active: editingProduct?.active ?? true,
     };
 
-    if (editingProduct && onUpdateProduct) onUpdateProduct(product);
-    else onAddProduct(product);
+    if (editingProduct && onUpdateProduct) onUpdateProduct(product, form.storeId);
+    else onAddProduct(product, form.storeId);
 
     setAddModalOpen(false);
     setEditingProduct(null);
@@ -525,31 +561,29 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     const parsed = parseDelimited(text, file.name.endsWith('.tsv') ? '\t' : ',');
     setImportFileName(file.name);
     setImportParsed(parsed);
-    setImportMapping(guessMapping(parsed.headers));
+    const guessed = guessMapping(parsed.headers);
+    // Without stock.receive the server refuses opening stock, so it is not offered.
+    if (!canReceiveStock) STOCK_FIELDS.forEach((field) => delete guessed[field]);
+    setImportMapping(guessed);
     setImportStep('mapping');
   };
 
   const importValidation = useMemo(
-    () => (importParsed ? validateRows(importParsed, importMapping, products) : null),
-    [importParsed, importMapping, products],
+    () => (importParsed ? validateRows(importParsed, importMapping, products, importScope) : null),
+    [importParsed, importMapping, products, importScope],
   );
 
   const commitImport = async () => {
     if (!canImportProducts || !importValidation) return;
     setImportError(null);
     setImportCommitting(true);
-    const created = rowsToProducts(
-      importValidation.valid.filter((row) => !row.isUpdate),
-      stockKeyFor({ outletId: currentOutlet.id } as Product, currentOutlet),
-      products,
-    );
-    const updated = rowsToProducts(
-      importValidation.valid.filter((row) => row.isUpdate),
-      stockKeyFor({ outletId: currentOutlet.id } as Product, currentOutlet),
-      products,
-    );
+    // One ordering for both lists: an opening-stock line names its product by position.
+    const ordered = [
+      ...importValidation.valid.filter((row) => !row.isUpdate),
+      ...importValidation.valid.filter((row) => row.isUpdate),
+    ];
     try {
-      const result = await onImportProducts([...created, ...updated]);
+      const result = await onImportProducts(rowsToProducts(ordered, products), rowsToStock(ordered));
       setImportResult({ created: result.created, updated: result.updated, skipped: importValidation.invalid.length });
       setImportStep('result');
     } catch (failure) {
@@ -648,8 +682,40 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 <span className="font-bold text-slate-700">{importFileName}</span> — {importParsed.rows.length} data
                 rows, {importParsed.headers.length} columns. Matched columns are pre-selected.
               </p>
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-2">
+                <label className="text-xs font-bold text-slate-700">
+                  Stores that sell these products
+                  <select
+                    value={importStoreScope}
+                    onChange={(event) => setImportStoreScope(event.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {realOutlets.length > 1 && <option value="all">All stores</option>}
+                    {realOutlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}
+                  </select>
+                  <span className="mt-1 block text-[11px] font-normal text-slate-500">
+                    A Store column in the file overrides this per row. Use a store name or code, several separated by ";", or "All".
+                  </span>
+                </label>
+                {canReceiveStock && (
+                  <label className="text-xs font-bold text-slate-700">
+                    Opening stock is counted in
+                    <select
+                      value={importStockStore}
+                      onChange={(event) => setImportStockStore(event.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="">Choose a store</option>
+                      {realOutlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}
+                    </select>
+                    <span className="mt-1 block text-[11px] font-normal text-slate-500">
+                      Used when you map Opening quantity, Unit cost or Reorder level and a row is sold in more than one store.
+                    </span>
+                  </label>
+                )}
+              </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {IMPORT_FIELDS.map((field) => (
+                {importFields.map((field) => (
                   <label key={field.key} className="text-xs font-bold text-slate-700">
                     {field.label}
                     {field.required && <span className="text-rose-600"> *</span>}
@@ -781,6 +847,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   <p className="mt-1 text-xl font-black text-slate-900">{importValidation.invalid.length}</p>
                 </div>
               </div>
+              {rowsToStock(importValidation.valid).length > 0 && (
+                <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800">
+                  {rowsToStock(importValidation.valid).length} rows also load opening stock and cost. It is saved together with the products: if anything is refused, nothing is saved.
+                </p>
+              )}
               <div className="overflow-x-auto rounded-xl border border-slate-200">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
@@ -788,6 +859,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       <th className="px-4 py-2">SKU</th>
                       <th className="px-4 py-2">Name</th>
                       <th className="px-4 py-2 text-right">Retail</th>
+                      <th className="px-4 py-2">Stores</th>
+                      <th className="px-4 py-2 text-right">Opening qty</th>
+                      <th className="px-4 py-2 text-right">Unit cost</th>
                       <th className="px-4 py-2">Action</th>
                     </tr>
                   </thead>
@@ -797,6 +871,11 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <td className="px-4 py-2 font-mono text-slate-600">{row.values.sku}</td>
                         <td className="px-4 py-2 font-bold text-slate-800">{row.values.name}</td>
                         <td className="px-4 py-2 text-right">{row.values.retailPrice}</td>
+                        <td className="px-4 py-2 text-slate-600">
+                          {row.stores.length === 0 ? '—' : row.stores.length === realOutlets.length && realOutlets.length > 1 ? 'All stores' : row.stores.map(storeName).join(', ')}
+                        </td>
+                        <td className="px-4 py-2 text-right">{row.values.openingQuantity || '—'}</td>
+                        <td className="px-4 py-2 text-right">{row.values.unitCost || '—'}</td>
                         <td className="px-4 py-2">
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${row.isUpdate ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>
                             {row.isUpdate ? 'Update' : 'Create'}
@@ -885,7 +964,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 w-full xl:w-auto justify-end">
           {currentOutlet.id === 'all-outlets' && (
             <select value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)} className="text-xs font-semibold bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-slate-700">
-              <option value="all">All outlets</option>
+              <option value="all">All stores</option>
               {realOutlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}
             </select>
           )}
@@ -991,7 +1070,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                         <ProductCategoryVisual category={product.category} className="h-11 w-11 shrink-0 rounded-md" iconClassName="h-5 w-5" />
                         <div>
                           <button onClick={() => setSelectedProduct(product)} className="font-bold text-slate-800 text-left hover:text-accent-600 line-clamp-2 cursor-pointer">{product.name}</button>
-                          <div className="text-[10px] text-slate-400">{product.outletId || 'Shared catalogue'}</div>
+                          <div className="text-[10px] text-slate-400">{storesLabel(product)}</div>
                         </div>
                       </div>
                     </td>
@@ -1105,6 +1184,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       {activeMode === 'list' && renderList()}
       {activeMode === 'setup' && canEditProduct && renderSetup()}
       {activeMode === 'import' && canImportProducts && renderImport()}
+      {activeMode === 'import' && canReceiveStock && onOpeningStock && (
+        <OpeningStockPanel
+          products={products}
+          stores={realOutlets}
+          defaultStore={currentOutlet.id === 'all-outlets' ? '' : currentOutlet.id}
+          onCommit={onOpeningStock}
+        />
+      )}
       {activeMode === 'bulk-price' && canEditPrices && renderBulkPrice()}
 
       {selectedProduct && (
@@ -1301,9 +1388,48 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               <button onClick={() => setAddModalOpen(false)} className="text-slate-400 hover:text-white p-2 rounded-lg hover:bg-slate-800 transition-colors"><X className="w-5 h-5" /></button>
             </div>
             <form onSubmit={submitProduct} className="p-6 sm:p-8 space-y-6 overflow-y-auto flex-1">
+              <fieldset className="rounded-xl border border-slate-200 bg-slate-50 p-4" disabled={Boolean(editingProduct) && !canAssignStores}>
+                <legend className="px-1 text-xs font-bold text-slate-700">Stores that sell this product</legend>
+                <div className="flex flex-wrap gap-2">
+                  {realOutlets.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const all = realOutlets.map((outlet) => outlet.id);
+                        setForm({ ...form, storeIds: all, storeId: form.storeId || all[0] });
+                      }}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-bold ${form.storeIds.length === realOutlets.length ? 'border-accent-500 bg-accent-50 text-accent-700' : 'border-slate-300 bg-white text-slate-700'}`}
+                    >
+                      All stores
+                    </button>
+                  )}
+                  {realOutlets.map((outlet) => {
+                    const checked = form.storeIds.includes(outlet.id);
+                    return (
+                      <label key={outlet.id} className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold ${checked ? 'border-accent-500 bg-white text-slate-900' : 'border-slate-300 bg-white text-slate-600'}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const storeIds = checked
+                              ? form.storeIds.filter((id) => id !== outlet.id)
+                              : [...form.storeIds, outlet.id];
+                            const storeId = storeIds.includes(form.storeId) ? form.storeId : storeIds[0] || '';
+                            setForm({ ...form, storeIds, storeId });
+                          }}
+                        />
+                        {outlet.name}
+                      </label>
+                    );
+                  })}
+                </div>
+                {form.storeIds.length === 0 && <p className="mt-2 text-[11px] font-semibold text-rose-600">Choose at least one store.</p>}
+                {Boolean(editingProduct) && !canAssignStores && (
+                  <p className="mt-2 text-[11px] text-slate-500">Only someone who can see every store can change this.</p>
+                )}
+              </fieldset>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <label className="text-xs font-bold text-slate-700">Outlet<select required value={form.storeId} onChange={(e) => setForm({ ...form, storeId: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm bg-white text-slate-800 focus:outline-accent-500"><option value="" disabled>Select outlet</option>{realOutlets.map((outlet) => <option key={outlet.id} value={outlet.id}>{outlet.name}</option>)}</select></label>
-                <label className="text-xs font-bold text-slate-700 md:col-span-2">Product name<input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm text-slate-800 focus:outline-accent-500" /></label>
+                <label className="text-xs font-bold text-slate-700 md:col-span-3">Product name<input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="mt-1 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm text-slate-800 focus:outline-accent-500" /></label>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
                 <label className="text-xs font-bold text-slate-700">SKU<input value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} placeholder="Leave blank to generate" className="mt-1 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm font-mono uppercase text-slate-800 focus:outline-accent-500" /></label>
@@ -1378,6 +1504,26 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                 </div>
                 {canViewCost && <div className="inline-flex rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-700">Live margin: {Number(form.retailPrice) > 0 ? (((Number(form.retailPrice) - Number(form.cost || 0)) / Number(form.retailPrice)) * 100).toFixed(1) : '0.0'}%</div>}
               </div>
+              {form.storeIds.length > 1 && (canReceiveStock || canAdjustStock) && (
+                <label className="block text-xs font-bold text-slate-700 md:w-1/3">
+                  Stock figures below are for
+                  <select value={form.storeId} onChange={(e) => {
+                    // The form's figures belong to one store; switching shows that store's.
+                    const key = e.target.value;
+                    setForm({
+                      ...form,
+                      storeId: key,
+                      ...(editingProduct ? {
+                        cost: String(editingProduct.costPrice[key] || 0),
+                        stock: String(editingProduct.stock[key] || 0),
+                        minAlert: String(editingProduct.minStockAlert[key] || 0),
+                      } : {}),
+                    });
+                  }} className="mt-1 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm bg-white text-slate-800 focus:outline-accent-500">
+                    {form.storeIds.map((id) => <option key={id} value={id}>{storeName(id)}</option>)}
+                  </select>
+                </label>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {canReceiveStock && <label className="text-xs font-bold text-slate-700">{editingProduct ? 'Stock on hand' : 'Opening stock'}<input type="number" value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} disabled={Boolean(editingProduct)} className="mt-1 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm text-slate-800 focus:outline-accent-500 disabled:bg-slate-100 disabled:text-slate-500" />
                   {/* FR-INV-05: an opening count is a movement this form may

@@ -17,7 +17,11 @@ import java.util.UUID;
 public record GoodsReceiptRequest(
 
         @NotNull(message = "Choose the branch receiving the goods") UUID outletId,
-        @NotNull(message = "Choose the supplier") UUID supplierId,
+        /**
+         * Optional: stock is not always bought from somebody on file. Against a
+         * purchase order it is taken from the order when left out.
+         */
+        UUID supplierId,
 
         /**
          * The order this delivery is against, when there is one — FR-SUP-08.

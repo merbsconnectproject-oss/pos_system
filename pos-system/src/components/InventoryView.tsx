@@ -28,6 +28,7 @@ import {
   type StockCountSheetMeta,
   type StockCountSheetRow,
 } from '../stockCountSheet';
+import { carriedAt } from '../productStores';
 
 type InventoryMode = 'stock' | 'low-stock' | 'valuation' | 'exceptions' | 'count' | 'transfer';
 
@@ -52,7 +53,7 @@ const newCountReference = () => {
 };
 
 const productOutletKey = (product: Product, outlet: Outlet) =>
-  product.outletId || (outlet.id === 'all-outlets' ? Object.keys(product.stock)[0] : outlet.id);
+  outlet.id === 'all-outlets' ? product.outletIds?.[0] || Object.keys(product.stock)[0] : outlet.id;
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   products,
@@ -99,9 +100,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const scopedProducts = useMemo(
     () =>
       products.filter((product) => {
-        if (currentOutlet.id !== 'all-outlets' && product.outletId && product.outletId !== 'all-outlets' && product.outletId !== currentOutlet.id) {
-          return false;
-        }
+        if (!carriedAt(product, currentOutlet.id)) return false;
         const haystack = `${product.name} ${product.sku} ${product.category} ${product.brand}`.toLowerCase();
         return searchTerm
           .toLowerCase()
@@ -143,10 +142,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     const needle = countSearch.trim().toLowerCase();
     return products
       .filter((product) => product.active)
-      .filter((product) => !countOutletId
-        || !product.outletId
-        || product.outletId === 'all-outlets'
-        || product.outletId === countOutletId)
+      .filter((product) => !countOutletId || carriedAt(product, countOutletId))
       .filter((product) => !needle || `${product.name} ${product.sku} ${product.category}`.toLowerCase().includes(needle))
       .map((product) => ({
         product,
@@ -157,10 +153,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
   const allCountRows = useMemo(() => products
     .filter((product) => product.active)
-    .filter((product) => !countOutletId
-      || !product.outletId
-      || product.outletId === 'all-outlets'
-      || product.outletId === countOutletId)
+    .filter((product) => !countOutletId || carriedAt(product, countOutletId))
     .map((product) => ({
       product,
       quantity: countOutletId ? product.stock[countOutletId] || 0 : 0,

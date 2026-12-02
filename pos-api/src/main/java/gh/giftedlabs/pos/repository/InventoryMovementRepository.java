@@ -19,6 +19,9 @@ public interface InventoryMovementRepository extends JpaRepository<InventoryMove
     /** FR-UOM-07: once a product has stock or a transaction, its unit factors are evidence. */
     boolean existsByProductId(UUID productId);
 
+    /** Opening stock: a store that has already moved this product is past its opening count. */
+    boolean existsByProductIdAndOutletId(UUID productId, UUID outletId);
+
     /**
      * FR-INV-04: filterable by product, outlet, type, user and date.
      *

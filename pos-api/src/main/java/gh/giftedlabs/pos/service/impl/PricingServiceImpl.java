@@ -136,6 +136,22 @@ public class PricingServiceImpl implements PricingService {
         return resolved;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Pricing.Effective branchOverride(UUID productId, UUID outletId) {
+        return overrides.findByProductIdAndOutletId(productId, outletId)
+                .map(row -> new Pricing.Effective(row.getRetailPrice(), row.getTradePrice(),
+                        row.getFloorPrice(), true))
+                .orElse(null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<gh.giftedlabs.pos.dto.BranchPriceView> overridesAt(UUID outletId) {
+        return overrides.findByOutletId(outletId).stream()
+                .map(gh.giftedlabs.pos.dto.BranchPriceView::of).toList();
+    }
+
     /** FR-PRICE-06. */
     @Override
     @Transactional(readOnly = true)

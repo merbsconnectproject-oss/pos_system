@@ -314,7 +314,8 @@ class CustomerControllerTest {
             // cashier, so the first is closed before the second opens.
             shiftService.open(terminalId, 10_000L, principal(outletId), "127.0.0.1");
             String firstProduct = stockedProduct(session, "Cable " + run, outletId);
-            sell(session, customerId, firstProduct, outletId, terminalId, "40.00");
+            // An electrician buys at trade (50.00) less their 8%: 46.00.
+            sell(session, customerId, firstProduct, outletId, terminalId, "46.00");
             closeOpenShift(session);
 
             shiftService.open(secondTerminalId, 10_000L, principal(secondOutletId), "127.0.0.1");
@@ -323,7 +324,7 @@ class CustomerControllerTest {
 
             mvc.perform(session.authorise(get("/api/customers/" + customerId)))
                     .andExpect(jsonPath("$.salesCount").value(2))
-                    .andExpect(jsonPath("$.totalPurchased").value(100.00));
+                    .andExpect(jsonPath("$.totalPurchased").value(106.00));
 
             // A cashier may not void; a manager or owner does it — FR-POS-19.
             mvc.perform(signIn(ownerName).authorise(post("/api/sales/" + voided + "/void"))
@@ -334,7 +335,7 @@ class CustomerControllerTest {
             // BR-3: the sale is still in their history; it is no longer money spent.
             mvc.perform(session.authorise(get("/api/customers/" + customerId)))
                     .andExpect(jsonPath("$.salesCount").value(1))
-                    .andExpect(jsonPath("$.totalPurchased").value(40.00));
+                    .andExpect(jsonPath("$.totalPurchased").value(46.00));
 
             mvc.perform(session.authorise(get("/api/customers/" + customerId + "/sales")))
                     .andExpect(status().isOk())
@@ -350,7 +351,7 @@ class CustomerControllerTest {
             shiftService.open(terminalId, 10_000L, principal(outletId), "127.0.0.1");
             String productId = stockedProduct(session, "Socket " + run, outletId);
 
-            Map<String, Object> body = saleBody(customerId, productId, outletId, terminalId, "40.00");
+            Map<String, Object> body = saleBody(customerId, productId, outletId, terminalId, "60.00");
             body.put("customerName", "Whatever The Tab Remembered");
             body.put("customerPhone", "0000000000");
 
@@ -376,7 +377,7 @@ class CustomerControllerTest {
             mvc.perform(session.authorise(post("/api/sales"))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(json.writeValueAsString(
-                                    saleBody(customerId, productId, outletId, terminalId, "40.00"))))
+                                    saleBody(customerId, productId, outletId, terminalId, "60.00"))))
                     .andExpect(status().isBadRequest());
         }
     }
@@ -416,7 +417,7 @@ class CustomerControllerTest {
     }
 
     /**
-     * A product with stock at one branch, priced so 40.00 is above its floor.
+     * A product with stock at one branch: 60.00 retail, 50.00 trade, 30.00 floor.
      *
      * <p>Seeded by an owner, not by the cashier under test: a cashier cannot
      * create products or receive stock, and borrowing their session here would

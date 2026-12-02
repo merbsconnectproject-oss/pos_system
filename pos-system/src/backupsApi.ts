@@ -78,3 +78,38 @@ export const formatAge = (minutes: number | null): string => {
   const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? '' : 's'} ago`;
 };
+
+/** What a catalogue reset removes, and whether it is still allowed. */
+export interface CatalogueResetWire {
+  counts: Record<string, number>;
+  /** The backup taken just before; null on a preview. */
+  backupFile: string | null;
+  /** When the shop was marked live; null until then. */
+  liveSince: string | null;
+  salesSinceReset: number;
+  /** Sales after which the reset switches itself off. */
+  autoLockAfter: number;
+  /** Why the reset is off; null while it is available. */
+  lockedReason: string | null;
+}
+
+export const catalogueResetApi = {
+  preview: () => request<CatalogueResetWire>('/api/catalogue-reset'),
+
+  /**
+   * The server checks `secret` (the signed-in user's PIN or password), backs up
+   * first, and refuses unless `confirmation` is "RESET".
+   */
+  reset: (confirmation: string, secret: string) =>
+    request<CatalogueResetWire>('/api/catalogue-reset', {
+      method: 'POST',
+      body: JSON.stringify({ confirmation, secret }),
+    }),
+
+  /** Permanent: the reset is refused from then on. */
+  goLive: (secret: string) =>
+    request<CatalogueResetWire>('/api/catalogue-reset/go-live', {
+      method: 'POST',
+      body: JSON.stringify({ secret }),
+    }),
+};

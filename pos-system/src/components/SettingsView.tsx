@@ -68,6 +68,7 @@ import {
   type PermissionSet,
 } from '../permissions';
 import { exportToCsv } from '../utils/csvExport';
+import { CatalogueResetPanel } from './CatalogueResetPanel';
 import { ACCENT_PRESETS, DEFAULT_ACCENT, isBlue } from '../accent';
 import { FONT_CHOICES } from '../typography';
 
@@ -3116,6 +3117,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              <CatalogueResetPanel onBackupTaken={() => void loadBackupStatus()} />
             </div>
           )}
 

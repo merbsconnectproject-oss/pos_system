@@ -427,6 +427,26 @@ class WindowsAppWindowTest {
                 "the ready path must go through the launch mode");
     }
 
+    /**
+     * An upgrade over a running counter: a Java or PostgreSQL process still
+     * closing after net stop held runtime\bin open, and the copy failed with
+     * "DeleteFile failed; code 5".
+     */
+    @Test
+    @DisplayName("NFR-13 · an upgrade ends what still runs from the install folder before copying")
+    void upgradeEndsProcessesHoldingTheInstallFolder() throws IOException {
+        String installer = Files.readString(Path.of("packaging/windows/RadiancePOS.iss"));
+        String prepare = installer.substring(installer.indexOf("function PrepareToInstall"),
+                installer.indexOf("procedure CurUninstallStepChanged"));
+
+        assertTrue(prepare.contains("stop RadiancePos /y"), "the services must be stopped first");
+        assertTrue(prepare.contains("AddBackslash(WizardDirValue)"),
+                "only processes from this install folder may be ended");
+        assertTrue(prepare.contains("Stop-Process -Force"), "a process still closing must be ended");
+        assertTrue(prepare.indexOf("stop RadiancePosPostgreSQL") < prepare.indexOf("Stop-Process"),
+                "processes are ended only after the services were asked to stop");
+    }
+
     /** A support call that starts with "which build is this?" has already lost. */
     @Test
     @DisplayName("the build stamps a version the counter can read back")

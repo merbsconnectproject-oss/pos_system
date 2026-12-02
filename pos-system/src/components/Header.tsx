@@ -198,6 +198,26 @@ export const Header: React.FC<HeaderProps> = ({
                 Select Active Branch
               </div>
               <div className="p-2 space-y-1">
+                {/* FR-OUT-06: every store at once — for viewing and setting up, not selling. */}
+                <button
+                  onClick={() => {
+                    onSelectOutlet('all-outlets');
+                    setOutletDropdownOpen(false);
+                  }}
+                  className={`w-full text-left px-4 py-2 rounded-lg flex items-center justify-between text-xs transition-colors cursor-pointer ${
+                    currentOutlet.id === 'all-outlets'
+                      ? 'bg-accent-50 text-accent-600 font-bold'
+                      : 'text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <div>
+                    <div className="font-bold">All stores</div>
+                    <div className="text-xs text-slate-400">View and set up every store</div>
+                  </div>
+                  {currentOutlet.id === 'all-outlets' && (
+                    <Check className="w-6 h-6 shrink-0 text-accent-500" strokeWidth={2} />
+                  )}
+                </button>
                 {accessibleOutlets.map((outlet) => (
                   <button
                     key={outlet.id}
@@ -298,14 +318,14 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Divider */}
         <div className="h-6 w-px bg-slate-200 hidden sm:block"></div>
 
-        {/* Fullscreen Button */}
-        {canModifySystemSettings && <button
+        {/* Fullscreen Button: a screen preference, open to every user */}
+        <button
           onClick={handleFullscreen}
           className="w-8 h-8 rounded-lg border border-transparent hover:border-slate-200 hover:bg-slate-100 items-center justify-center text-slate-500 hover:text-slate-800 transition-colors hidden md:flex cursor-pointer"
           title="Toggle Fullscreen Mode"
         >
           <Maximize2 className="w-6 h-6 shrink-0" strokeWidth={2} />
-        </button>}
+        </button>
 
         {/* Settings Drawer Button */}
         {canModifySystemSettings && <button

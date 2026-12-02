@@ -97,6 +97,13 @@ export const stockApi = {
   record: (draft: MovementDraft) =>
     request<StockWire>('/api/stock/movements', { method: 'POST', body: JSON.stringify(draft) }),
 
+  /**
+   * Opening stock for many products at one store, in one commit. Refused for a
+   * product the store has already moved — later goods are a receipt.
+   */
+  opening: (outletId: string, lines: { productId: string; quantity?: number; unitCost?: number; reorderLevel?: number }[]) =>
+    request<StockWire[]>('/api/stock/opening', { method: 'POST', body: JSON.stringify({ outletId, lines }) }),
+
   setReorderLevel: (productId: string, outletId: string, value: number) =>
     request<StockWire>(
       `/api/stock/product/${encodeURIComponent(productId)}/outlet/${encodeURIComponent(outletId)}/reorder-level?value=${value}`,

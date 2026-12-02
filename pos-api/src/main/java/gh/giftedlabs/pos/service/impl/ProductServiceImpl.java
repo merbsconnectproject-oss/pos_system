@@ -8,6 +8,7 @@ import gh.giftedlabs.pos.repository.*;
 import gh.giftedlabs.pos.rules.Sku;
 import gh.giftedlabs.pos.security.PosPrincipal;
 import gh.giftedlabs.pos.service.AuditService;
+import gh.giftedlabs.pos.service.InventoryService;
 import gh.giftedlabs.pos.service.ProductService;
 import jakarta.persistence.EntityManager;
 import org.springframework.data.domain.Page;
@@ -42,6 +43,8 @@ public class ProductServiceImpl implements ProductService {
     private final SupplierRepository suppliers;
     private final InventoryMovementRepository movements;
     private final UserRepository users;
+    private final ProductOutletRepository assignments;
+    private final InventoryService inventory;
     private final AuditService audit;
     private final Clock clock;
     private final EntityManager entityManager;
@@ -50,7 +53,8 @@ public class ProductServiceImpl implements ProductService {
     public ProductServiceImpl(ProductRepository products, CategoryRepository categories, BrandRepository brands,
                               ProductPriceHistoryRepository priceHistory, OutletRepository outlets,
                               SupplierRepository suppliers, InventoryMovementRepository movements,
-                              UserRepository users, AuditService audit, Clock clock,
+                              UserRepository users, ProductOutletRepository assignments,
+                              InventoryService inventory, AuditService audit, Clock clock,
                               EntityManager entityManager, JdbcTemplate jdbc) {
         this.products = products;
         this.categories = categories;
@@ -60,6 +64,8 @@ public class ProductServiceImpl implements ProductService {
         this.suppliers = suppliers;
         this.movements = movements;
         this.users = users;
+        this.assignments = assignments;
+        this.inventory = inventory;
         this.audit = audit;
         this.clock = clock;
         this.entityManager = entityManager;
@@ -73,23 +79,23 @@ public class ProductServiceImpl implements ProductService {
             Page<Product> page = activeOnly
                     ? products.findAllByActiveTrueOrderByNameAsc(pageable)
                     : products.findAllByOrderByNameAsc(pageable);
-            return page.map(ProductView::of);
+            return views(page);
         }
 
-        return products.searchAllTerms(query.trim(), activeOnly, pageable).map(ProductView::of);
+        return views(products.searchAllTerms(query.trim(), activeOnly, pageable));
     }
 
     @Override
     @Transactional(readOnly = true)
     public ProductView get(UUID id) {
-        return ProductView.of(products.findById(id).orElseThrow(() -> new ProductNotFoundException(id)));
+        return view(products.findById(id).orElseThrow(() -> new ProductNotFoundException(id)));
     }
 
     /** FR-PROD-03/04: what the counter does with a scan. */
     @Override
     @Transactional(readOnly = true)
     public Optional<ProductView> findByBarcode(String code) {
-        return products.findByBarcode(code).map(ProductView::of);
+        return products.findByBarcode(code).map(this::view);
     }
 
     @Override
@@ -114,7 +120,10 @@ public class ProductServiceImpl implements ProductService {
         recordPrices(saved, actor);
         audit.record(actor.userId(), "PRODUCT_CREATED", "product", saved.getId(),
                 null, snapshot(saved), actor.outletId(), null, clientIp);
-        return ProductView.of(saved);
+        List<UUID> stores = request.outletIds() != null ? request.outletIds()
+                : actor.outletId() == null ? List.of() : List.of(actor.outletId());
+        assign(saved.getId(), stores, true, actor, clientIp);
+        return view(saved);
     }
 
     @Override
@@ -158,7 +167,8 @@ public class ProductServiceImpl implements ProductService {
 
         audit.record(actor.userId(), "PRODUCT_UPDATED", "product", id,
                 before, snapshot(product), actor.outletId(), null, clientIp);
-        return ProductView.of(product);
+        if (request.outletIds() != null) assign(id, request.outletIds(), true, actor, clientIp);
+        return view(product);
     }
 
     /** FR-PROD-10: the preview happens in the browser; this is one atomic, authoritative commit. */
@@ -176,14 +186,37 @@ public class ProductServiceImpl implements ProductService {
             }
             Optional<Product> existing = sku == null ? Optional.empty() : products.findBySku(sku);
             if (existing.isPresent()) {
-                saved.add(update(existing.get().getId(), row, actor, clientIp));
+                // A file names the stores it is loading, not every store the
+                // product is carried in, so an import adds stores and never
+                // takes one away.
+                UUID id = existing.get().getId();
+                saved.add(update(id, row.withOutletIds(null), actor, clientIp));
+                if (row.outletIds() != null) assign(id, row.outletIds(), false, actor, clientIp);
                 updated++;
             } else {
                 saved.add(create(row, actor, clientIp));
                 created++;
             }
         }
-        return new ProductImportView(created, updated, saved);
+
+        // Opening stock rides in the same transaction: a refused line rolls
+        // the catalogue back with it, so a half-loaded file never exists.
+        Map<UUID, List<OpeningStockRequest.Line>> byStore = new LinkedHashMap<>();
+        for (ProductImportRequest.Stock line : request.stockOrEmpty()) {
+            if (line.row() >= saved.size()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Opening stock names row %d, which is not in this import".formatted(line.row() + 1));
+            }
+            byStore.computeIfAbsent(line.outletId(), store -> new ArrayList<>())
+                    .add(new OpeningStockRequest.Line(saved.get(line.row()).id(), line.quantity(),
+                            line.unitCost(), line.reorderLevel()));
+        }
+        byStore.forEach((outletId, lines) ->
+                inventory.opening(new OpeningStockRequest(outletId, lines), actor, clientIp));
+
+        List<ProductView> committed = byStore.isEmpty() ? saved
+                : saved.stream().map(view -> view(products.getReferenceById(view.id()))).toList();
+        return new ProductImportView(created, updated, committed);
     }
 
     @Override
@@ -211,7 +244,7 @@ public class ProductServiceImpl implements ProductService {
 
         audit.record(actor.userId(), active ? "PRODUCT_REACTIVATED" : "PRODUCT_DEACTIVATED", "product", id,
                 before, snapshot(product), actor.outletId(), null, clientIp);
-        return ProductView.of(product);
+        return view(product);
     }
 
     @Override
@@ -227,6 +260,43 @@ public class ProductServiceImpl implements ProductService {
     }
 
     // --- internals ---------------------------------------------------------
+
+    private ProductView view(Product product) {
+        return ProductView.of(product, assignments.findByProductId(product.getId()).stream()
+                .map(ProductOutlet::getOutletId).toList());
+    }
+
+    private Slice<ProductView> views(Slice<Product> page) {
+        Map<UUID, List<UUID>> carried = new HashMap<>();
+        assignments.findByProductIdIn(page.getContent().stream().map(Product::getId).toList())
+                .forEach(row -> carried.computeIfAbsent(row.getProductId(), id -> new ArrayList<>())
+                        .add(row.getOutletId()));
+        return page.map(product -> ProductView.of(product, carried.getOrDefault(product.getId(), List.of())));
+    }
+
+    /**
+     * Which stores carry a product — the assignment each shop's catalogue is
+     * published from. {@code replace} makes the list exact; otherwise the
+     * stores are added to those already carrying it.
+     */
+    private void assign(UUID productId, List<UUID> outletIds, boolean replace, PosPrincipal actor, String clientIp) {
+        Set<UUID> wanted = new LinkedHashSet<>(outletIds);
+        for (UUID outletId : wanted) {
+            if (!outlets.existsById(outletId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a store that exists");
+            }
+        }
+        List<UUID> current = assignments.findByProductId(productId).stream().map(ProductOutlet::getOutletId).toList();
+        List<UUID> removed = replace ? current.stream().filter(id -> !wanted.contains(id)).toList() : List.of();
+        List<UUID> added = wanted.stream().filter(id -> !current.contains(id)).toList();
+        if (removed.isEmpty() && added.isEmpty()) return;
+
+        removed.forEach(outletId -> assignments.deleteByProductIdAndOutletId(productId, outletId));
+        added.forEach(outletId -> assignments.save(new ProductOutlet(productId, outletId, clock.instant())));
+        audit.record(actor.userId(), "PRODUCT_STORES_CHANGED", "product", productId,
+                Map.of("outletIds", current), Map.of("added", added, "removed", removed),
+                actor.outletId(), null, clientIp);
+    }
 
     /**
      * Units and barcodes are replaced wholesale rather than diffed.

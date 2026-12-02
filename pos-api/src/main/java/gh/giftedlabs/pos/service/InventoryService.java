@@ -1,6 +1,7 @@
 package gh.giftedlabs.pos.service;
 
 import gh.giftedlabs.pos.dto.MovementRequest;
+import gh.giftedlabs.pos.dto.OpeningStockRequest;
 import gh.giftedlabs.pos.dto.StockView;
 import gh.giftedlabs.pos.security.PosPrincipal;
 
@@ -29,6 +30,16 @@ public interface InventoryService {
 
     /** FR-INV-08. */
     List<StockView> lowAt(UUID outletId);
+
+    /**
+     * Opening stock for one product at one store: the first count and what it
+     * cost. Refused once the store has moved the product — later goods are a receipt.
+     */
+    StockView opening(UUID productId, UUID outletId, BigDecimal quantity, BigDecimal unitCost,
+                      BigDecimal reorderLevel, PosPrincipal actor, String clientIp);
+
+    /** Opening stock for many products at one store, all or nothing. */
+    List<StockView> opening(OpeningStockRequest request, PosPrincipal actor, String clientIp);
 
     StockView setReorderLevel(UUID productId, UUID outletId, BigDecimal reorderLevel,
                               PosPrincipal actor, String clientIp);

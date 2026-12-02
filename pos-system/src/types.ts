@@ -44,7 +44,8 @@ export interface Product {
   id: string;
   name: string;
   sku: string;
-  outletId?: OutletId; // Dedicated store assignment
+  /** The stores that carry it. Empty until someone assigns one, and then every store may sell it. */
+  outletIds?: OutletId[];
   /** Managed in Product Catalogue → Catalogue Setup, not compiled into the UI. */
   category: string;
   brand: string;

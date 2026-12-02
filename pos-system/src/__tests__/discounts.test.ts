@@ -7,6 +7,7 @@ import {
   needsApproval,
   priceLevelFor,
   unitPriceFor,
+  floorFor,
 } from '../discounts';
 import type { Customer } from '../types';
 
@@ -129,5 +130,47 @@ describe('the floor is measured after the discount — BR-10', () => {
 
   it('never goes below zero', () => {
     expect(effectiveUnitPrice(1, 10, 5000)).toBe(0);
+  });
+});
+
+/**
+ * The same cases as `PricingTest.Entitled` on the server. The server records
+ * anything charged below this as a discount, so the two must agree to the
+ * pesewa or a sale the till quotes is refused.
+ */
+describe('what a customer is entitled to pay — FR-PRICE-03/04/05, BR-10', () => {
+  const shop = { retailPrice: 60, tradePrice: 58, floorPrice: 50 };
+  const walkIn = (rate: number) => customer({ customerType: 'retail', discountRate: rate });
+  const contractor = (rate: number) => customer({ customerType: 'contractor', discountRate: rate });
+
+  it('takes the agreed rate off the level price', () => {
+    expect(unitPriceFor(shop, { conversionFactor: 1 }, walkIn(10))).toBe(54);
+    expect(unitPriceFor(shop, { conversionFactor: 1 }, contractor(10))).toBe(52.2);
+  });
+
+  it('stops at the floor instead of going under it', () => {
+    expect(unitPriceFor(shop, { conversionFactor: 1 }, walkIn(20))).toBe(50);
+  });
+
+  it('leaves a price that is already under the floor alone', () => {
+    const cheap = { retailPrice: 45, tradePrice: 45, floorPrice: 50 };
+    expect(unitPriceFor(cheap, { conversionFactor: 1 }, walkIn(10))).toBe(40.5);
+  });
+
+  it("prices a pack from its own price, with the pack's floor", () => {
+    expect(unitPriceFor(shop, { conversionFactor: 10, price: 550, tradePrice: 550 }, null)).toBe(550);
+    expect(unitPriceFor(shop, { conversionFactor: 10, price: 550, tradePrice: 550 }, walkIn(20))).toBe(500);
+  });
+
+  it("follows the branch's price for a single unit, not for a priced pack", () => {
+    const branch = { retailPrice: 70, tradePrice: null, floorPrice: null };
+    expect(unitPriceFor(shop, { conversionFactor: 1, price: 60 }, null, branch)).toBe(70);
+    expect(unitPriceFor(shop, { conversionFactor: 1 }, contractor(0), branch)).toBe(58);
+    expect(unitPriceFor(shop, { conversionFactor: 10, price: 550 }, null, branch)).toBe(550);
+  });
+
+  it("measures the floor per unit, at the branch's floor where it has one", () => {
+    expect(floorFor(shop, 10)).toBe(500);
+    expect(floorFor(shop, 1, { floorPrice: 45 })).toBe(45);
   });
 });

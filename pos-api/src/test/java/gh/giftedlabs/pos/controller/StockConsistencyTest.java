@@ -150,6 +150,28 @@ class StockConsistencyTest {
         }
 
         @Test
+        @DisplayName("a delivery may be booked in without a supplier, and reversed")
+        void withoutASupplier() throws Exception {
+            Session session = signIn();
+            String productId = createProduct(session, "Market Bulb " + run, "pcs", List.of());
+
+            MvcResult received = deliver(session, null, null, line(productId, "pcs", "1", "12", "4.50"))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.supplierId").doesNotExist())
+                    .andExpect(jsonPath("$.supplierName").value("No supplier"))
+                    .andReturn();
+            mvc.perform(session.authorise(get("/api/stock/product/" + productId)))
+                    .andExpect(jsonPath("$[0].quantity").value(12.0))
+                    .andExpect(jsonPath("$[0].averageCost").value(4.5));
+
+            String receiptId = json.readTree(received.getResponse().getContentAsString()).get("id").asText();
+            mvc.perform(session.authorise(post("/api/goods-receipts/" + receiptId + "/reverse")))
+                    .andExpect(status().is2xxSuccessful());
+            mvc.perform(session.authorise(get("/api/stock/product/" + productId)))
+                    .andExpect(jsonPath("$[0].quantity").value(0.0));
+        }
+
+        @Test
         @DisplayName("is what decides the low-stock list, not the branch default")
         void drivesTheLowList() throws Exception {
             Session session = signIn();

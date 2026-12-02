@@ -22,7 +22,7 @@ import { findByBarcode, findByBarcodeOrSku } from './catalogue';
 import { createScanDetector } from './useScanner';
 import { ACCENT_PRESETS, buildAccentScale, isBlue } from './accent';
 import { costPerBaseUnit, weightedAverageCost } from './stockCosting';
-import { buildErrorCsv, guessMapping, parseDelimited, validateRows } from './productImport';
+import { buildErrorCsv, guessMapping, parseDelimited, rowsToStock, validateRows } from './productImport';
 import { createBlock, formatReceiptNumber, issueReceiptNumber } from './receiptSequence';
 import { INITIAL_PRODUCTS, OUTLETS } from './mockData';
 
@@ -293,8 +293,19 @@ console.log('--- FR-PROD-10 / D-12..D-16: import parses, maps, validates ---');
   check('retail price auto-mapped', mapping.retailPrice === 2);
   check('floor price auto-mapped', mapping.floorPrice === 3);
 
-  const result = validateRows(parsed, mapping, INITIAL_PRODUCTS);
+  // Cost and Opening stock used to be dropped on the floor; they now load
+  // opening stock, which is counted in a store.
+  check('cost and opening stock auto-mapped', mapping.unitCost === 4 && mapping.openingQuantity === 5);
+  const result = validateRows(parsed, mapping, INITIAL_PRODUCTS, {
+    stores: [{ id: 'import-store', name: 'Import Store' }],
+    defaultStores: ['import-store'],
+  });
   check('two clean rows are valid', result.valid.length === 2);
+  check(
+    'clean rows carry their opening stock to the store',
+    JSON.stringify(rowsToStock(result.valid).map((line) => [line.outletId, line.quantity, line.unitCost]))
+      === JSON.stringify([['import-store', 300, 12.5], ['import-store', 12, 310]]),
+  );
   check('four rows are rejected', result.invalid.length === 4);
   check(
     'missing name is caught',

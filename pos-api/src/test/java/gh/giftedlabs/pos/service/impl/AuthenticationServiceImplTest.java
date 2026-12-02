@@ -256,6 +256,24 @@ class AuthenticationServiceImplTest {
             assertThrows(OutletNotPermittedException.class,
                     () -> service.signIn(request(radiance.getId()), IP));
         }
+
+        @Test
+        @DisplayName("FR-OUT-06 · someone who sees every store may choose any, starting in their own")
+        void viewAllChoosesAnyStore() {
+            credentialsAreValid();
+            cashier.assignRole(Role.OWNER);
+            cashier.assignOutlet(inco.getId());
+            when(outlets.findAllById(cashier.getOutletIds())).thenReturn(List.of(inco));
+            when(outlets.findAllByActiveTrueOrderByNameAsc()).thenReturn(List.of(inco, radiance));
+            when(users.findById(cashier.getId())).thenReturn(Optional.of(cashier));
+
+            SignInResult result = service.signIn(request(null), IP);
+
+            assertFalse(result.mustChooseOutlet());
+            assertEquals("INC", result.activeOutlet().code());
+            assertEquals(2, result.outletChoices().size());
+            assertEquals("RAD", service.selectOutlet(cashier.getId(), radiance.getId()).activeOutlet().code());
+        }
     }
 
     // ------------------------------------------------- FR-AUTH-02 · BR-10

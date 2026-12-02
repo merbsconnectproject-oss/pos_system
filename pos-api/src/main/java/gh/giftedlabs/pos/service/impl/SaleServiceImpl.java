@@ -284,9 +284,40 @@ public class SaleServiceImpl implements SaleService {
             Quantity quantityBase = quantity.timesFactor(factor);
 
             long discount = line.discount() == null ? 0L : line.discount();
+
+            // FR-PRICE-03/04/05: what this customer is entitled to pay here —
+            // the level's price at this branch, less their agreed rate, never
+            // under the floor because of that rate.
+            Pricing.Effective effective = pricing.effective(product.getId(), request.outletId());
+            ProductSellingUnit unit = product.getSellingUnits().stream()
+                    .filter(candidate -> candidate.getName().equalsIgnoreCase(line.selectedUnit().trim()))
+                    .findFirst().orElse(null);
+            BigDecimal entitled = Pricing.entitledUnitPrice(effective,
+                    pricing.branchOverride(product.getId(), request.outletId()),
+                    customer == null ? CustomerType.PriceLevel.RETAIL : customer.getType().priceLevel(),
+                    factor,
+                    unit == null ? null : unit.getPrice(),
+                    unit == null ? null : unit.getTradePrice(),
+                    customer == null ? BigDecimal.ZERO : customer.getDiscountRate());
+
+            // A price typed under that is a discount, whatever field it came in
+            // on. It used to be taken as the price, so it skipped the discount
+            // permission, the role's ceiling and the discount report — only the
+            // floor held. The line is restated at the entitled price with the
+            // difference as discount: the customer pays exactly the same, and
+            // the concession is counted. One pesewa of slack absorbs the till's
+            // floating-point rounding.
+            BigDecimal unitPrice = line.unitPrice();
+            if (entitled.subtract(unitPrice).compareTo(new BigDecimal("0.01")) > 0) {
+                long typedDown = Money.lineTotal(quantity, entitled, BigDecimal.ZERO).pesewas()
+                        - Money.lineTotal(quantity, unitPrice, BigDecimal.ZERO).pesewas();
+                unitPrice = entitled;
+                discount += typedDown;
+            }
+
             // BR-11: rounded per line, and the sale total is the sum of the
             // rounded lines rather than a rounded sum.
-            Money gross = Money.lineTotal(quantity, line.unitPrice(), BigDecimal.ZERO);
+            Money gross = Money.lineTotal(quantity, unitPrice, BigDecimal.ZERO);
 
             // BR-5: the weighted average at this outlet, right now, frozen.
             BigDecimal costAtSale = levels
@@ -297,17 +328,22 @@ public class SaleServiceImpl implements SaleService {
             // FR-PRICE-03 · BR-10: the floor is this branch's, not the
             // product's. A branch that lowered its floor lowered the price its
             // cashiers may reach without asking anybody.
-            BigDecimal floor = pricing.effective(product.getId(), request.outletId()).floor();
+            //
+            // Per selected unit, like the price it is measured against. The
+            // floor is stored per base unit, and comparing a drum's price with
+            // one metre's floor let a drum go for almost nothing unasked.
+            BigDecimal floor = effective.floor().multiply(factor);
 
             // Cart share is zero here; applyCartDiscount settles it once the
             // whole cart is known, which is the only point it can be known.
             priced.add(new PricedLine(product.getId(), product.getName(), line.selectedUnit().trim(),
-                    factor, quantity.amount(), quantityBase.amount(), line.unitPrice(), discount,
+                    factor, quantity.amount(), quantityBase.amount(), unitPrice, discount,
                     0L, gross.pesewas(), costAtSale, floor,
                     verifiedApprover(line.floorApprovedBy(), line.floorApprovalPin(),
                             Permission.SALE_APPROVE_BELOW_FLOOR),
                     verifiedApprover(line.discountApprovedBy(), line.discountApprovalPin(),
-                            Permission.SALE_DISCOUNT)));
+                            Permission.SALE_DISCOUNT),
+                    Money.lineTotal(quantity, entitled, BigDecimal.ZERO).pesewas()));
         }
 
         // The cart concession lands on the lines before anything is checked, so
@@ -455,7 +491,7 @@ public class SaleServiceImpl implements SaleService {
      */
     private void requireDiscountAllowed(PricedLine line, UUID cartApprovedBy,
                                         PosPrincipal actor, Customer customer) {
-        long discount = line.totalDiscount();
+        long discount = line.discretionaryDiscount();
         long gross = line.gross();
         String productName = line.productName();
         // Either approver can carry the line: the cart concession and the line
@@ -471,11 +507,11 @@ public class SaleServiceImpl implements SaleService {
                 : BigDecimal.valueOf(discount).multiply(new BigDecimal("100"))
                         .divide(BigDecimal.valueOf(gross), 4, java.math.RoundingMode.HALF_UP);
 
-        // FR-PRICE-05: the rate this customer was promised is not the cashier
-        // giving money away — it is the business honouring a deal it made. A
-        // ceiling that refused it would make the agreed rate unusable by the
-        // people serving the customer it was agreed with.
-        BigDecimal agreed = customer == null ? BigDecimal.ZERO : customer.getDiscountRate();
+        // A manager who approved this line below the floor has agreed to its
+        // final price; their approval is the stronger authority, and asking a
+        // second time for the same concession would only send the cashier
+        // back for the same PIN.
+        if (line.floorApprovedBy() != null) return;
 
         // `sale.discount` is what buys the discretion. Without it the role's
         // ceiling is irrelevant — the ceiling answers "how much", and this
@@ -485,9 +521,11 @@ public class SaleServiceImpl implements SaleService {
                 ? settings.discountCeiling(staff.rolesOf(actor.userId()))
                 : BigDecimal.ZERO;
 
-        // The customer's agreed rate survives either way: honouring a deal the
-        // business made is not the cashier giving money away (FR-PRICE-05).
-        BigDecimal allowed = discretion.max(agreed);
+        // The customer's agreed rate is not part of the discretionary discount
+        // (see PricedLine), so it needs no allowance here. It used to be added
+        // to the ceiling, which let a cashier give that customer their rate a
+        // second time on top of the first.
+        BigDecimal allowed = discretion;
         if (percent.compareTo(allowed) <= 0) return;
 
         BigDecimal approverCeiling = approvedBy == null
@@ -626,12 +664,21 @@ public class SaleServiceImpl implements SaleService {
                               BigDecimal conversionFactor, BigDecimal quantity, BigDecimal quantityBase,
                               BigDecimal unitPrice, long discount, long cartShare, long gross,
                               BigDecimal costAtSale, BigDecimal floor,
-                              UUID floorApprovedBy, UUID discountApprovedBy) {
+                              UUID floorApprovedBy, UUID discountApprovedBy, long entitledTotal) {
 
         PricedLine withCartShare(long share) {
             return new PricedLine(productId, productName, selectedUnit, conversionFactor, quantity,
                     quantityBase, unitPrice, discount, share, gross, costAtSale, floor,
-                    floorApprovedBy, discountApprovedBy);
+                    floorApprovedBy, discountApprovedBy, entitledTotal);
+        }
+
+        /**
+         * What was given below the customer's entitled price — the part a
+         * seller's ceiling governs. Their agreed rate is not in it, however the
+         * till sent it: folded into the price or as a line discount.
+         */
+        long discretionaryDiscount() {
+            return Math.max(0L, entitledTotal - net());
         }
 
         long totalDiscount() {

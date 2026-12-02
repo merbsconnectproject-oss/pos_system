@@ -2,6 +2,7 @@ package gh.giftedlabs.pos.controller;
 
 import gh.giftedlabs.pos.dto.*;
 import gh.giftedlabs.pos.rules.Permission;
+import gh.giftedlabs.pos.security.OutletAccessGuard;
 import gh.giftedlabs.pos.security.PosPrincipal;
 import gh.giftedlabs.pos.service.PricingService;
 import gh.giftedlabs.pos.service.ProductService;
@@ -12,7 +13,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Slice;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -35,10 +38,12 @@ public class ProductController {
 
     private final ProductService products;
     private final PricingService pricing;
+    private final OutletAccessGuard outletAccess;
 
-    public ProductController(ProductService products, PricingService pricing) {
+    public ProductController(ProductService products, PricingService pricing, OutletAccessGuard outletAccess) {
         this.pricing = pricing;
         this.products = products;
+        this.outletAccess = outletAccess;
     }
 
     @GetMapping
@@ -77,6 +82,7 @@ public class ProductController {
     @PreAuthorize("hasAuthority('" + Permission.Codes.PRODUCT_CREATE + "')")
     public ProductView create(@Valid @RequestBody ProductRequest body,
                               @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
+        assertStoresVisible(body.outletIds());
         return products.create(body, actor, clientIp(request));
     }
 
@@ -85,7 +91,16 @@ public class ProductController {
     @PreAuthorize("hasAuthority('" + Permission.Codes.PRODUCT_IMPORT + "')")
     public ProductImportView importProducts(@Valid @RequestBody ProductImportRequest body,
                                             @AuthenticationPrincipal PosPrincipal actor,
+                                            Authentication authentication,
                                             HttpServletRequest request) {
+        body.products().forEach(row -> assertStoresVisible(row.outletIds()));
+        if (!body.stockOrEmpty().isEmpty()) {
+            // Opening stock sets a cost, which is a receipt's right, not a catalogue editor's.
+            boolean mayReceive = authentication.getAuthorities().stream()
+                    .anyMatch(authority -> Permission.Codes.STOCK_RECEIVE.equals(authority.getAuthority()));
+            if (!mayReceive) throw new AccessDeniedException("Missing " + Permission.Codes.STOCK_RECEIVE);
+            body.stockOrEmpty().forEach(line -> outletAccess.assertVisible(line.outletId()));
+        }
         return products.importProducts(body, actor, clientIp(request));
     }
 
@@ -93,7 +108,10 @@ public class ProductController {
     @PreAuthorize("hasAuthority('" + Permission.Codes.PRODUCT_EDIT + "')")
     public ProductView update(@PathVariable UUID id, @Valid @RequestBody ProductRequest body,
                               @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
-        return products.update(id, body, actor, clientIp(request));
+        // Assignment is replaced as a whole, so only someone who can see every
+        // store may change it — otherwise one branch could drop another's line.
+        ProductRequest scoped = outletAccess.mayViewAll() ? body : body.withOutletIds(null);
+        return products.update(id, scoped, actor, clientIp(request));
     }
 
     @PostMapping("/{id}/active")
@@ -103,12 +121,27 @@ public class ProductController {
         return products.setActive(id, value, actor, clientIp(request));
     }
 
+    private void assertStoresVisible(List<UUID> outletIds) {
+        if (outletIds != null) outletIds.forEach(outletAccess::assertVisible);
+    }
+
     private String clientIp(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");
         return forwarded == null || forwarded.isBlank() ? request.getRemoteAddr() : forwarded.split(",")[0].trim();
     }
 
     // --- FR-PRICE-03 · FR-PRICE-06 -----------------------------------------
+
+    /**
+     * FR-PRICE-03: what this branch charges where it differs, so the till
+     * prices a sale the way the server will check it.
+     */
+    @GetMapping("/branch-prices")
+    @PreAuthorize("isAuthenticated()")
+    public List<gh.giftedlabs.pos.dto.BranchPriceView> branchPrices(@RequestParam UUID outletId) {
+        outletAccess.assertVisible(outletId);
+        return pricing.overridesAt(outletId);
+    }
 
     /** FR-PRICE-03: every branch that charges something different. */
     @GetMapping("/{id}/prices")

@@ -70,6 +70,7 @@ class SaleControllerTest {
     @Autowired OutletRepository outlets;
     @Autowired TerminalRepository terminals;
     @Autowired SaleRepository sales;
+    @Autowired gh.giftedlabs.pos.repository.CustomerRepository customers;
     @Autowired StockLevelRepository levels;
     @Autowired LoginAttemptService loginAttempts;
     @Autowired InventoryService inventory;
@@ -414,6 +415,174 @@ class SaleControllerTest {
                     .orElseThrow().getQuantity().compareTo(BigDecimal.ZERO), "stock should be exactly zero");
             assertEquals(0, inventory.drift(product, outletId).compareTo(BigDecimal.ZERO));
         }
+    }
+
+    @Nested
+    @DisplayName("a customer's agreed discount, and prices typed at the till")
+    class CustomerRate {
+
+        @Test
+        @DisplayName("is honoured for a cashier when it stays at or above the floor — FR-PRICE-05")
+        void honouredAboveTheFloor() throws Exception {
+            Session owner = signIn();
+            String productId = stockedProduct(owner, "Rate ok " + run, "pcs", "60.00", "20");
+            String customerId = customerWithRate("10");
+
+            // Retail 60.00 less 10% is 54.00; the floor is 50.00.
+            mvc.perform(cashier().authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(forCustomer(customerId, sale(
+                                    line(productId, "pcs", "1", "54.00"), cash(5400L))))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.total").value(5400))
+                    .andExpect(jsonPath("$.customerId").value(customerId));
+        }
+
+        @Test
+        @DisplayName("may not take a line under the floor without an approver — BR-10")
+        void stillHeldToTheFloor() throws Exception {
+            Session owner = signIn();
+            String productId = stockedProduct(owner, "Rate low " + run, "pcs", "60.00", "20");
+            String customerId = customerWithRate("20");
+
+            // Retail 60.00 less 20% is 48.00, under the 50.00 floor.
+            mvc.perform(cashier().authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(forCustomer(customerId, sale(
+                                    line(productId, "pcs", "1", "48.00"), cash(4800L))))))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("BELOW_FLOOR_PRICE"));
+        }
+
+        @Test
+        @DisplayName("stops at the floor rather than going under it")
+        void stopsAtTheFloor() throws Exception {
+            Session owner = signIn();
+            String productId = stockedProduct(owner, "Rate capped " + run, "pcs", "60.00", "20");
+            String customerId = customerWithRate("20");
+
+            // 20% off 60.00 would be 48.00; the customer is entitled to the
+            // 50.00 floor, which the till charges, with nobody asked.
+            mvc.perform(cashier().authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(forCustomer(customerId, sale(
+                                    line(productId, "pcs", "1", "50.00"), cash(5000L))))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.total").value(5000))
+                    .andExpect(jsonPath("$.discountTotal").value(0));
+        }
+
+        @Test
+        @DisplayName("a price typed down by the cashier is a discount, held to their ceiling — FR-POS-10")
+        void aTypedDownPriceIsADiscount() throws Exception {
+            Session owner = signIn();
+            saveCeilings(owner, Map.of("owner", 100, "manager", 25, "cashier", 10, "storekeeper", 0));
+            String productId = stockedProduct(owner, "Typed down " + run, "pcs", "60.00", "20");
+            Session cashier = cashier();
+
+            // 51.00 is 15% under the 60.00 price: past the cashier's 10%.
+            mvc.perform(cashier.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(onCashierTill(sale(
+                                    line(productId, "pcs", "1", "51.00"), cash(5100L))))))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("DISCOUNT_ABOVE_CEILING"));
+
+            // 57.00 is 5%: allowed, and reported as the discount it is.
+            mvc.perform(cashier.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(onCashierTill(sale(
+                                    line(productId, "pcs", "1", "57.00"), cash(5700L))))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.total").value(5700))
+                    .andExpect(jsonPath("$.discountTotal").value(300))
+                    .andExpect(jsonPath("$.items[0].unitPrice").value(60.0));
+        }
+
+        @Test
+        @DisplayName("a branch's own price is the one the customer is held to — FR-PRICE-03")
+        void branchPriceIsEntitled() throws Exception {
+            Session owner = signIn();
+            saveCeilings(owner, Map.of("owner", 100, "manager", 25, "cashier", 10, "storekeeper", 0));
+            String productId = stockedProduct(owner, "Branch priced " + run, "pcs", "60.00", "20");
+            mvc.perform(owner.authorise(put("/api/products/" + productId + "/prices/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"retailPrice\":\"70.00\",\"tradePrice\":null,\"floorPrice\":null}"))
+                    .andExpect(status().is2xxSuccessful());
+            Session cashier = cashier();
+
+            // Charging the shared 60.00 here is 10.00 off this branch's 70.00 — 14%.
+            mvc.perform(cashier.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(onCashierTill(sale(
+                                    line(productId, "pcs", "1", "60.00"), cash(6000L))))))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("DISCOUNT_ABOVE_CEILING"));
+
+            mvc.perform(cashier.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(onCashierTill(sale(
+                                    line(productId, "pcs", "1", "70.00"), cash(7000L))))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.discountTotal").value(0));
+        }
+
+        @Test
+        @DisplayName("a pack is held to the floor of everything in it — BR-10, FR-UOM")
+        void aPackHasThePacksFloor() throws Exception {
+            Session owner = signIn();
+            // 60.00 a piece with a 50.00 floor; a box of 10 is 550.00, so its
+            // floor is 500.00. 450.00 is under it, though far above one piece's.
+            String productId = stockedProduct(owner, "Boxed " + run, "pcs", "60.00", "50",
+                    List.of(sellingUnit("Box", "10", "550.00")));
+
+            mvc.perform(owner.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(sale(
+                                    line(productId, "Box", "10", "1", "450.00", null, null), cash(45000L)))))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.code").value("BELOW_FLOOR_PRICE"));
+
+            mvc.perform(owner.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(sale(
+                                    line(productId, "Box", "10", "1", "550.00", null, null), cash(55000L)))))
+                    .andExpect(status().isCreated());
+        }
+
+        private String customerWithRate(String rate) {
+            gh.giftedlabs.pos.entity.Customer customer = new gh.giftedlabs.pos.entity.Customer(
+                    "Rate customer " + run + rate, "024" + (1000000 + new java.util.Random().nextInt(8999999)),
+                    gh.giftedlabs.pos.rules.CustomerType.RETAIL, null, java.time.Instant.now());
+            customer.setDiscountRate(new BigDecimal(rate));
+            return customers.save(customer).getId().toString();
+        }
+
+        private Map<String, Object> forCustomer(String customerId, Map<String, Object> body) {
+            body.put("customerId", customerId);
+            return onCashierTill(body);
+        }
+
+        private Map<String, Object> onCashierTill(Map<String, Object> body) {
+            body.put("terminalId", cashierTill.toString());
+            return body;
+        }
+
+        private Session cashier() throws Exception {
+            String name = "rate-" + run.toLowerCase() + "-" + UUID.randomUUID().toString().substring(0, 4);
+            User clerk = new User(name, "Rate Cashier", passwords.encode(PASSWORD));
+            clerk.assignRole(Role.CASHIER);
+            clerk.assignOutlet(outletId);
+            UUID clerkId = users.save(clerk).getId();
+            loginAttempts.recordSuccess(name);
+            // A shift is one person on one till, so the cashier gets a till.
+            cashierTill = terminals.save(new Terminal(outletId, "R" + (10 + tills++), "Rate till", 5000L, 6000L)).getId();
+            shiftService.open(cashierTill, 0L, new PosPrincipal(clerkId, name, outletId, Instant.now()), "127.0.0.1");
+            return signInAs(name);
+        }
+
+        private UUID cashierTill;
+        private int tills;
     }
 
     @Nested

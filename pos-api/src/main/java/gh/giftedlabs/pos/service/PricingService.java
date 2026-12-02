@@ -50,6 +50,15 @@ public interface PricingService {
      */
     Map<UUID, Pricing.Effective> effectiveAt(UUID outletId);
 
+    /**
+     * The branch's own prices for one product, each null where it charges the
+     * shared one — null altogether when it overrides nothing.
+     */
+    Pricing.Effective branchOverride(UUID productId, UUID outletId);
+
+    /** FR-PRICE-03: every override at one branch, for the till to price with. */
+    List<gh.giftedlabs.pos.dto.BranchPriceView> overridesAt(UUID outletId);
+
     /** FR-PRICE-06: what this product has been priced at, and by whom. */
     List<PriceHistoryView> history(UUID productId);
 }

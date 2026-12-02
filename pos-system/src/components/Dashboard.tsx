@@ -29,6 +29,7 @@ import { CustomerOverviewChart } from './CustomerOverviewChart';
 import { CompletedSale, Outlet, OutletId, Product, ShiftInfo, UserAccount } from '../types';
 import type { PermissionSet } from '../permissions';
 import { reportsApi, type DashboardView, type ReportRow } from '../reportsApi';
+import { carriedAt } from '../productStores';
 
 interface DashboardProps {
   products: Product[];
@@ -213,7 +214,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         if (resolvedScope === 'all') return product.active;
         return (
           product.active &&
-          (!product.outletId || product.outletId === 'all-outlets' || product.outletId === resolvedScope)
+          carriedAt(product, resolvedScope)
         );
       }),
     [products, resolvedScope]
@@ -798,7 +799,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </button>
             <button
               type="button"
-              onClick={onOpenGoodsReceipt}
+              onClick={() => onOpenGoodsReceipt()}
               className="px-3 py-2 rounded-xl bg-accent-500 text-white text-xs font-bold hover:bg-accent-600"
             >
               Receive stock

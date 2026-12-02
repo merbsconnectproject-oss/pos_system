@@ -53,12 +53,16 @@ import { ManagerPinModal } from './ManagerPinModal';
 import {
   cartDiscountAmount,
   clampLineDiscount,
+  floorFor,
   needsApproval,
   unitPriceFor,
+  type BranchPrice,
 } from '../discounts';
+import { pricingApi } from '../productsApi';
 import { heldSalesApi, type HeldSaleWire } from '../heldSalesApi';
 import { catalogueApi, type CatalogueListItem } from '../catalogueApi';
 import { ProductCategoryVisual } from './ProductCategoryVisual';
+import { carriedAt } from '../productStores';
 
 const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   cash: 'Cash',
@@ -79,7 +83,7 @@ export const posCategoryOptions = (
   const names = catalogueCategories !== null
     ? catalogueCategories.filter((category) => category.active).map((category) => category.name)
     : products
-        .filter((product) => product.active && (!product.outletId || product.outletId === 'all-outlets' || product.outletId === outletId))
+        .filter((product) => product.active && carriedAt(product, outletId))
         .map((product) => product.category);
   return ['All', ...Array.from(new Set(names.filter(Boolean))).sort((a, b) => a.localeCompare(b))];
 };
@@ -305,13 +309,34 @@ export const PosModal: React.FC<PosModalProps> = ({
     unitName: string;
   } | null>(null);
 
-  const outletId = currentOutlet.id === 'all-outlets' ? 'inco-hardware' : currentOutlet.id;
+  // App opens the counter only in a real store, never in "All stores".
+  const outletId = currentOutlet.id;
 
   // Reset category and cart when active outlet changes
   useEffect(() => {
     setSelectedCategory('All');
     setCart([]);
   }, [currentOutlet.id]);
+
+  /**
+   * FR-PRICE-03: this branch's own prices, where it set any. The server holds a
+   * sale to them, so a till charging the shared price instead would have its
+   * difference counted as a discount — and refused past the cashier's ceiling.
+   * Read on every opening so a price changed in the back office applies.
+   */
+  const [branchPrices, setBranchPrices] = useState<Map<string, BranchPrice>>(new Map());
+  useEffect(() => {
+    if (!isOpen || outletId === 'all-outlets') return;
+    let active = true;
+    pricingApi.atBranch(outletId)
+      .then((rows) => {
+        if (active) setBranchPrices(new Map(rows.map((row) => [row.productId, row])));
+      })
+      // Offline or not yet allowed: the shared prices still sell, and the
+      // server says so if this branch differs.
+      .catch(() => { if (active) setBranchPrices(new Map()); });
+    return () => { active = false; };
+  }, [isOpen, outletId]);
 
   // Product Catalogue → Catalogue Setup is the single source of truth. This
   // means a category added by a merchant appears at the till without a code
@@ -346,7 +371,7 @@ export const PosModal: React.FC<PosModalProps> = ({
       setSearchQuery('');
       setHighlighted(0);
       const stocked = products.filter(
-        (p) => !p.outletId || p.outletId === 'all-outlets' || p.outletId === outletId,
+        (p) => carriedAt(p, outletId),
       );
       const match = findByBarcodeOrSku(stocked, code);
       if (!match) {
@@ -623,7 +648,7 @@ export const PosModal: React.FC<PosModalProps> = ({
     if (!item) return;
 
     // Floor price check in base units (BR-10)
-    const effectiveFloorPrice = item.product.floorPrice * item.conversionFactor;
+    const effectiveFloorPrice = floorOf(item.product, item.conversionFactor);
     if (newPrice < effectiveFloorPrice && !item.floorPriceApproved) {
       // Trigger manager PIN modal
       setFloorOverrideTarget({ productId, requestedPrice: newPrice });
@@ -690,7 +715,13 @@ export const PosModal: React.FC<PosModalProps> = ({
     setSelectedCustomer(customer);
     setCart((prev) =>
       prev.map((item) => {
-        const price = priceFor(item.product, { conversionFactor: item.conversionFactor }, customer);
+        // The line's own unit, with its own price: a drum or a box is often
+        // priced below its pieces, and re-pricing from the factor alone put
+        // it back up to pieces × factor whenever a customer was attached.
+        const unit = item.product.sellingUnits?.find((candidate) => candidate.name === item.selectedUnit);
+        const price = priceFor(item.product,
+          { price: unit?.price, tradePrice: unit?.tradePrice, conversionFactor: item.conversionFactor },
+          customer);
         // A line discount set against the old price may be larger than the new
         // line. Clamped rather than carried, so re-pricing can never hand the
         // customer a line worth less than nothing.
@@ -760,7 +791,7 @@ export const PosModal: React.FC<PosModalProps> = ({
     if (!barcodeInput) return;
     const clean = barcodeInput.trim();
     const stocked = products.filter(
-      (p) => !p.outletId || p.outletId === 'all-outlets' || p.outletId === outletId
+      (p) => carriedAt(p, outletId)
     );
     const match = findByBarcodeOrSku(stocked, clean);
     if (match) {
@@ -771,16 +802,10 @@ export const PosModal: React.FC<PosModalProps> = ({
     } else {
       const otherStoreProd = findByBarcodeOrSku(products, clean)?.product;
       if (otherStoreProd) {
-        const otherStoreName =
-          otherStoreProd.outletId === 'inco-hardware'
-            ? 'Inco Hardware'
-            : otherStoreProd.outletId === 'radiance-lighting'
-            ? 'Radiance Lighting'
-            : 'Apex Electricals';
         setInlineNotice({
           type: 'warning',
-          title: 'Barcode belongs to another outlet',
-          message: `${otherStoreProd.name} belongs to ${otherStoreName}, not ${currentOutlet.name}.`,
+          title: 'Barcode belongs to another store',
+          message: `${otherStoreProd.name} is not sold in ${currentOutlet.name}. Add this store to the product in the catalogue to sell it here.`,
         });
       } else {
         setInlineNotice({
@@ -845,7 +870,11 @@ export const PosModal: React.FC<PosModalProps> = ({
     product: Product,
     unit: { price?: number; tradePrice?: number; conversionFactor: number },
     customer: Customer | null,
-  ) => unitPriceFor(product, unit, customer);
+  ) => unitPriceFor(product, unit, customer, branchPrices.get(product.id));
+
+  /** BR-10: this line's floor, per selected unit, at this branch. */
+  const floorOf = (product: Product, conversionFactor: number) =>
+    floorFor(product, conversionFactor, branchPrices.get(product.id)) ?? 0;
 
   /**
    * BR-5: what this line cost, frozen.
@@ -1082,7 +1111,7 @@ export const PosModal: React.FC<PosModalProps> = ({
 
   /** Everything this branch can sell — the denominator for the title bar count. */
   const outletProducts = products.filter(
-    (p) => p.active && (!p.outletId || p.outletId === 'all-outlets' || p.outletId === outletId),
+    (p) => p.active && carriedAt(p, outletId),
   );
   const catalogueSize = outletProducts.length;
 
@@ -1766,7 +1795,7 @@ export const PosModal: React.FC<PosModalProps> = ({
                             handleUpdatePrice(item.product.id, item.selectedUnit, parseFloat(e.target.value) || 0)
                           }
                           className={`w-16 text-right font-bold text-xs border rounded px-1.5 py-0.5 ${
-                            item.unitPrice < item.product.floorPrice * item.conversionFactor
+                            item.unitPrice < floorOf(item.product, item.conversionFactor)
                               ? 'border-amber-400 bg-amber-50 text-amber-900 font-black'
                               : 'border-slate-300 bg-white'
                           }`}

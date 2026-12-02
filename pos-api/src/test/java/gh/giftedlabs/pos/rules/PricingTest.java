@@ -128,4 +128,57 @@ class PricingTest {
             assertNull(Pricing.margin(money("40.00"), null));
         }
     }
+
+    @Nested
+    @DisplayName("what a customer is entitled to pay — FR-PRICE-03/04/05, BR-10")
+    class Entitled {
+
+        private final Pricing.Effective shop = new Pricing.Effective(money("60.00"), money("58.00"), money("50.00"), false);
+        private final CustomerType.PriceLevel retail = CustomerType.PriceLevel.RETAIL;
+        private final CustomerType.PriceLevel trade = CustomerType.PriceLevel.TRADE;
+
+        private BigDecimal entitled(Pricing.Effective branch, CustomerType.PriceLevel level, String factor,
+                                    String unitPrice, String rate) {
+            return Pricing.entitledUnitPrice(shop, branch, level, money(factor),
+                    unitPrice == null ? null : money(unitPrice), unitPrice == null ? null : money(unitPrice),
+                    money(rate));
+        }
+
+        @Test
+        @DisplayName("takes the agreed rate off the level's price")
+        void takesTheRate() {
+            assertEquals(money("54.00"), entitled(null, retail, "1", null, "10"));
+            assertEquals(money("52.20"), entitled(null, trade, "1", null, "10"));
+        }
+
+        @Test
+        @DisplayName("stops at the floor instead of going under it")
+        void stopsAtTheFloor() {
+            assertEquals(money("50.00"), entitled(null, retail, "1", null, "20"));
+        }
+
+        @Test
+        @DisplayName("leaves a price that is already under the floor alone")
+        void leavesAnUnderFloorPriceAlone() {
+            Pricing.Effective cheap = new Pricing.Effective(money("45.00"), money("45.00"), money("50.00"), false);
+            assertEquals(money("40.50"), Pricing.entitledUnitPrice(cheap, null, retail, BigDecimal.ONE,
+                    null, null, money("10")));
+        }
+
+        @Test
+        @DisplayName("prices a pack from its own price, with the pack's floor")
+        void pricesAPack() {
+            assertEquals(money("550.00"), entitled(null, retail, "10", "550.00", "0"));
+            assertEquals(money("500.00"), entitled(null, retail, "10", "550.00", "20"));
+        }
+
+        @Test
+        @DisplayName("follows the branch's own price for a single unit, not for a priced pack")
+        void followsTheBranch() {
+            Pricing.Effective branch = new Pricing.Effective(money("70.00"), null, null, true);
+            assertEquals(money("70.00"), entitled(branch, retail, "1", "60.00", "0"));
+            assertEquals(money("58.00"), entitled(branch, trade, "1", null, "0"));
+            assertEquals(money("550.00"), entitled(branch, retail, "10", "550.00", "0"));
+        }
+    }
 }

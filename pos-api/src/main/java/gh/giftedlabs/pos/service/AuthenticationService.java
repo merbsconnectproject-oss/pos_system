@@ -68,6 +68,13 @@ public interface AuthenticationService {
     boolean verifyOwnPin(UUID userId, String pin);
 
     /**
+     * The signed-in user proving it is still them before something that cannot
+     * be undone: their PIN or their password, either one. Throttled like
+     * sign-in, so it cannot be guessed at.
+     */
+    boolean verifyOwnSecret(UUID userId, String secret);
+
+    /**
      * FR-AUTH-02 · FR-USER-01: set your own approval PIN.
      *
      * <p>Self-service on purpose. An approval PIN identifies the approver, so

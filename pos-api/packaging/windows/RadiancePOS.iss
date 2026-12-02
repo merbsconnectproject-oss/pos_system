@@ -99,6 +99,17 @@ begin
     Exec('net.exe', 'stop RadiancePos /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\RadiancePosPostgreSQL') then
     Exec('net.exe', 'stop RadiancePosPostgreSQL /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // net stop gives up after about 30 s, while Java and PostgreSQL can still be
+  // closing, and the POS window runs from the install folder too. Anything still
+  // running from there holds its files open, and the copy then stopped on
+  // "DeleteFile failed; code 5" in runtime\bin. End those processes first.
+  Exec('powershell.exe', '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' +
+       '$dir = ''' + AddBackslash(WizardDirValue) + '''; ' +
+       'for ($i = 0; $i -lt 30; $i++) { ' +
+       '$left = Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }; ' +
+       'if (-not $left) { break }; ' +
+       '$left | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 }"',
+       '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -61,6 +61,48 @@ public final class Pricing {
     }
 
     /**
+     * FR-PRICE-03 · 04 · 05 · BR-10: what this customer is entitled to pay for
+     * one of this unit, before any discount a cashier gives.
+     *
+     * <p>The level's price first — the branch's where it set one. A pack with
+     * its own price keeps it; the single unit follows the branch. Then the
+     * customer's agreed rate, which stops at the floor: an agreed rate is a
+     * standing deal, not permission to sell under the minimum. A listed price
+     * already under the floor is left alone rather than raised to it.
+     *
+     * <p>The till computes the same thing (`entitledUnitPrice` in
+     * discounts.ts). Whatever it charges below this is a discount and is held
+     * to the seller's ceiling.
+     *
+     * @param branch         this branch's overrides, each null where it has none
+     * @param unitPrice      the selling unit's own retail price, or null
+     * @param unitTradePrice the selling unit's own trade price, or null
+     */
+    public static BigDecimal entitledUnitPrice(Effective effective, Effective branch,
+                                               CustomerType.PriceLevel level, BigDecimal factor,
+                                               BigDecimal unitPrice, BigDecimal unitTradePrice,
+                                               BigDecimal discountRate) {
+        boolean trade = level == CustomerType.PriceLevel.TRADE;
+        BigDecimal branchPrice = branch == null ? null : (trade ? branch.trade() : branch.retail());
+
+        BigDecimal listed;
+        if (factor.compareTo(BigDecimal.ONE) == 0 && branchPrice != null) {
+            listed = branchPrice;
+        } else if (trade) {
+            listed = unitTradePrice != null ? unitTradePrice : effective.trade().multiply(factor);
+        } else {
+            listed = unitPrice != null ? unitPrice : effective.retail().multiply(factor);
+        }
+        listed = listed.setScale(2, java.math.RoundingMode.HALF_UP);
+
+        BigDecimal rated = afterCustomerDiscount(listed, discountRate).setScale(2, java.math.RoundingMode.HALF_UP);
+        BigDecimal floor = effective.floor() == null ? null
+                : effective.floor().multiply(factor).setScale(2, java.math.RoundingMode.HALF_UP);
+        if (floor != null && listed.compareTo(floor) >= 0 && rated.compareTo(floor) < 0) return floor;
+        return rated;
+    }
+
+    /**
      * FR-PRICE-08: margin as a percentage of the selling price.
      *
      * <p>Of the price, not of the cost. A shop asks "how much of this sale is

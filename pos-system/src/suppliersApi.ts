@@ -117,7 +117,8 @@ export const goodsReceiptApi = {
    */
   receive: (
     outletId: string,
-    supplierId: string,
+    /** Optional: null for stock bought from nobody on file. */
+    supplierId: string | null,
     reference: string,
     lines: ReceiptLineDraft[],
     purchaseOrderId?: string | null,
