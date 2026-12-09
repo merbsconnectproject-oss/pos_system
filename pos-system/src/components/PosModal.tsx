@@ -1602,8 +1602,11 @@ export const PosModal: React.FC<PosModalProps> = ({
               </div>
             </div>
 
-            {/* Product catalogue: list is the default for fast, legible terminal scanning. */}
-            <div className={`flex-1 overflow-y-auto pr-1 ${catalogueView === 'list' ? 'space-y-2' : catalogueView === 'table' ? 'space-y-1' : 'grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-4 auto-rows-fr'}`}>
+            {/* Product catalogue: list is the default for fast, legible terminal scanning.
+                The grid's rows keep their own height and the panel scrolls. Rows of
+                1fr (minmax(0, 1fr)) shared out the panel's fixed height instead, so a
+                branch with hundreds of products got cards squashed on top of each other. */}
+            <div className={`flex-1 overflow-y-auto pr-1 ${catalogueView === 'list' ? 'space-y-2' : catalogueView === 'table' ? 'space-y-1' : 'grid content-start grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-3'}`}>
               {filteredProducts.map((p) => {
                 const stockOnHand = p.stock[outletId] || 0;
                 const minAlert = p.minStockAlert[outletId] || 10;
@@ -1613,12 +1616,12 @@ export const PosModal: React.FC<PosModalProps> = ({
                   <div
                     key={p.id}
                     onClick={() => handleAddToCart(p)}
-                    className={`bg-white rounded-xl border border-slate-200 p-3 flex cursor-pointer transition-all hover:shadow-sm hover:border-slate-300 group ${catalogueView === 'list' || catalogueView === 'table' ? 'flex-row items-center gap-4 min-h-0' : 'flex-col justify-between min-h-[252px]'} ${
+                    className={`bg-white rounded-xl border border-slate-200 p-3 flex cursor-pointer transition-all hover:shadow-sm hover:border-slate-300 group ${catalogueView === 'list' || catalogueView === 'table' ? 'flex-row items-center gap-4 min-h-0' : 'flex-col justify-between'} ${
                       isOutOfStock ? 'opacity-60 cursor-not-allowed bg-slate-50' : ''
                     }`}
                   >
                     <div className={`space-y-3 ${catalogueView === 'list' || catalogueView === 'table' ? 'flex min-w-0 flex-1 items-center gap-4 space-y-0' : ''}`}>
-                      <div className={`relative ${catalogueView === 'list' ? 'h-16 w-20 shrink-0' : catalogueView === 'table' ? 'hidden' : 'aspect-[4/3]'}`}>
+                      <div className={`relative ${catalogueView === 'list' ? 'h-16 w-20 shrink-0' : catalogueView === 'table' ? 'hidden' : 'h-28'}`}>
                         <ProductCategoryVisual
                           category={p.category}
                           showLabel={catalogueView === 'grid'}
@@ -1648,7 +1651,7 @@ export const PosModal: React.FC<PosModalProps> = ({
 
                     <div className={`${catalogueView === 'list' || catalogueView === 'table' ? 'mt-0 pt-0 border-0' : 'mt-4 pt-3 border-t border-slate-100'} flex items-end justify-between gap-3`}>
                       <div>
-                        <div className="text-sm font-bold text-slate-900">
+                        <div className="whitespace-nowrap text-sm font-bold text-slate-900">
                           {formatMoney(p.retailPrice)}
                           <span className="text-[10px] text-slate-400 font-normal"> / {p.baseUnit}</span>
                         </div>

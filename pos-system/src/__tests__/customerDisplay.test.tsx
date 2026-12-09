@@ -43,18 +43,20 @@ describe('the customer screen', () => {
     expect(screen.getAllByText('GH₵ 50.00').length).toBeGreaterThan(0);
   });
 
-  it('welcomes the next customer when the till is idle', async () => {
+  it('holds an empty placeholder between customers', async () => {
     fetchMock.mockResolvedValue(wire({ phase: 'IDLE', shopName: 'Inco Hardware', lines: [] }));
     render(<CustomerDisplay />);
 
-    expect(await screen.findByText('Welcome')).toBeTruthy();
+    expect(await screen.findByText('Your items will appear here')).toBeTruthy();
+    expect(screen.getByText('Inco Hardware')).toBeTruthy();
+    expect(screen.getByText('0 items')).toBeTruthy();
   });
 
   it('polls without the cashier\'s session cookie', async () => {
     fetchMock.mockResolvedValue(wire({ phase: 'IDLE', lines: [] }));
     render(<CustomerDisplay />);
 
-    await screen.findByText('Welcome');
+    await screen.findByText('Your items will appear here');
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'omit' });
   });
 
