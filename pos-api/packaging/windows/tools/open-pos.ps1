@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 
 $health = 'http://127.0.0.1:8080/actuator/health'
 $appUrl = 'http://127.0.0.1:8080/'
+$customerDisplayUrl = 'http://127.0.0.1:8080/?display=customer'
 $dataRoot = Join-Path $env:ProgramData 'GiftedLabs\Radiance POS'
 $logPath = Join-Path $dataRoot 'logs\open-pos.log'
 
@@ -113,9 +114,66 @@ function Open-Pos {
     if ($mode -eq 'Browser') {
         Write-Log "Opening $appUrl in the default browser."
         Start-Process $appUrl
-        return
+    } else {
+        Open-AppWindow
     }
-    Open-AppWindow
+    Open-CustomerDisplay
+}
+
+# The customer screen: the second monitor on an all-in-one POS machine, which
+# Windows treats as an ordinary extended display. When there is one, the sale
+# is shown on it full screen in a kiosk window of its own, with its own profile
+# so it never shares the cashier's sign-in. Anything that goes wrong here is
+# logged and left: no customer screen must ever cost the counter its till.
+#
+# Off for a counter by writing Off into config\customer-display.txt.
+function Open-CustomerDisplay {
+    try {
+        $setting = Join-Path $dataRoot 'config\customer-display.txt'
+        if ((Test-Path $setting) -and ((Get-Content -Raw $setting).Trim() -eq 'Off')) {
+            Write-Log 'Customer display turned off for this counter.'
+            return
+        }
+
+        Add-Type -AssemblyName System.Windows.Forms
+        $screen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary } | Select-Object -First 1
+        if (-not $screen) {
+            Write-Log 'One screen only, or the customer screen is set to Duplicate; no customer display.'
+            return
+        }
+
+        $browser = Find-AppBrowser
+        if (-not $browser) {
+            Write-Log 'No Edge or Chrome found; the customer display needs one.'
+            return
+        }
+
+        $displayProfile = Join-Path $env:LOCALAPPDATA 'GiftedLabs\Radiance POS\CustomerDisplay'
+        New-Item -ItemType Directory -Force $displayProfile | Out-Null
+
+        # Opening the POS again must not stack a second display on the first.
+        $running = Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($displayProfile) }
+        if ($running) {
+            Write-Log 'Customer display already open.'
+            return
+        }
+
+        $bounds = $screen.Bounds
+        Write-Log "Opening the customer display on $($screen.DeviceName) at $($bounds.X),$($bounds.Y) ($($bounds.Width)x$($bounds.Height))."
+        Start-Process -FilePath $browser -ArgumentList @(
+            "--kiosk", $customerDisplayUrl,
+            "--window-position=$($bounds.X),$($bounds.Y)",
+            "--window-size=$($bounds.Width),$($bounds.Height)",
+            '--no-first-run',
+            '--disable-session-crashed-bubble',
+            '--disable-pinch',
+            '--overscroll-history-navigation=0',
+            "--user-data-dir=`"$displayProfile`""
+        )
+    } catch {
+        Write-Log "Customer display not opened: $($_.Exception.Message)"
+    }
 }
 
 function Test-Healthy {

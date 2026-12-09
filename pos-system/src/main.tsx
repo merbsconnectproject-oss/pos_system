@@ -1,6 +1,7 @@
 import {Component, StrictMode, type ErrorInfo, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { CustomerDisplay } from './components/CustomerDisplay';
 import './index.css';
 
 interface AppErrorBoundaryState {
@@ -47,7 +48,8 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, AppErrorBounda
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <App />
+      {/* The counter's second monitor opens the same page in its own kiosk window. */}
+      {new URLSearchParams(window.location.search).get('display') === 'customer' ? <CustomerDisplay /> : <App />}
     </AppErrorBoundary>
   </StrictMode>,
 );

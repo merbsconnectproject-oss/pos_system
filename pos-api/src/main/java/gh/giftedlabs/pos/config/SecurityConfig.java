@@ -79,6 +79,9 @@ public class SecurityConfig {
                         // Shops authenticate with a service key, not a session,
                         // so this path is opened here and guarded by its own filter.
                         .requestMatchers(HttpMethod.POST, "/api/ingest/**").permitAll()
+                        // The customer screen's kiosk window never signs in; the
+                        // controller only answers this computer.
+                        .requestMatchers(HttpMethod.GET, "/api/customer-display", "/api/customer-display/logo").permitAll()
                         // The built frontend, served from this JAR.
                         .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**", "/favicon.ico").permitAll()
                         .anyRequest().authenticated())

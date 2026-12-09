@@ -65,6 +65,7 @@ import { heldSalesApi, type HeldSaleWire } from '../heldSalesApi';
 import { catalogueApi, type CatalogueListItem } from '../catalogueApi';
 import { ProductCategoryVisual } from './ProductCategoryVisual';
 import { carriedAt } from '../productStores';
+import { customerDisplayApi, describeCart, type CustomerDisplayState } from '../customerDisplayApi';
 
 const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   cash: 'Cash',
@@ -541,6 +542,35 @@ export const PosModal: React.FC<PosModalProps> = ({
     const frame = requestAnimationFrame(() => searchInputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [isOpen, windowState, shiftInfo.isOpen]);
+
+  // The customer screen follows the till. Sent on change only, never on a
+  // timer, and a failure is silent: no second monitor must cost a sale.
+  const shopName = receiptBranding.outletName || receiptBranding.companyName || currentOutlet?.name || '';
+  const customerView: CustomerDisplayState = !isOpen
+    ? { phase: 'IDLE', shopName, currencySymbol, lines: [] }
+    : completedSale
+      ? describeCart(completedSale.items, {
+          phase: 'DONE', shopName, currencySymbol,
+          subtotal: completedSale.subtotal, discount: completedSale.discountTotal, tax: completedSale.taxTotal,
+          total: completedSale.total, saving: completedSale.customerSaving,
+          paid: sumMoney(completedSale.payments.map((payment) => payment.amount)), change: completedSale.changeDue,
+        })
+      : describeCart(cart, {
+          phase: cart.length === 0 ? 'IDLE' : paymentModalOpen ? 'PAYMENT' : 'SALE', shopName, currencySymbol,
+          subtotal, discount: discountTotal, tax: taxTotal, total, saving: customerRateTotal,
+          paid: paymentModalOpen && activePaymentTab === 'cash' ? cashTenderedNum : undefined,
+          change: paymentModalOpen && activePaymentTab === 'cash' ? changeDue : undefined,
+        });
+  const customerViewKey = JSON.stringify(customerView);
+  const lastCustomerView = useRef('');
+  useEffect(() => {
+    if (!permissions.has('pos.sell') || customerViewKey === lastCustomerView.current) return;
+    const timer = setTimeout(() => {
+      lastCustomerView.current = customerViewKey;
+      customerDisplayApi.show(JSON.parse(customerViewKey)).catch(() => { lastCustomerView.current = ''; });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [customerViewKey, permissions]);
 
   if (!isOpen) return null;
 

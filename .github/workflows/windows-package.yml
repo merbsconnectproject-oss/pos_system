@@ -22,6 +22,21 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+      # A syntax error in a launcher stops the till opening at all, and nothing
+      # else in this build runs the launchers. Parse every one of them first.
+      - name: Parse every Windows script
+        shell: powershell
+        working-directory: pos-api/packaging/windows
+        run: |
+          $failed = $false
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors) | Out-Null
+            foreach ($e in $errors) { Write-Host "::error file=$($_.Name),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $failed = $true }
+          }
+          if ($failed) { throw 'A Windows script does not parse.' }
+          Write-Host 'Every Windows script parses.'
+
       - name: Test native setup paths before packaging
         shell: powershell
         working-directory: pos-api
