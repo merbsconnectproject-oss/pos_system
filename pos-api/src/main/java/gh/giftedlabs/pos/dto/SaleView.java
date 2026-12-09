@@ -31,6 +31,10 @@ public record SaleView(
          * item, which is how a customer is told about it at the counter.
          */
         long cartDiscount,
+        /** What the customer's agreed rate took off, already inside {@code subtotal}. */
+        long customerSaving,
+        long taxTotal,
+        BigDecimal taxRatePercent,
         long total,
         long changeDue,
         String status,
@@ -85,7 +89,8 @@ public record SaleView(
      */
     public SaleView withoutCost() {
         return new SaleView(id, receiptNumber, outletId, terminalId, cashierName, customerId,
-                customerName, customerPhone, subtotal, discountTotal, cartDiscount, total, changeDue,
+                customerName, customerPhone, subtotal, discountTotal, cartDiscount, customerSaving, taxTotal, taxRatePercent,
+                total, changeDue,
                 status, voidReason, voidedBy, voidedAt, createdAt,
                 items.stream().map(Line::withoutCost).toList(), payments);
     }

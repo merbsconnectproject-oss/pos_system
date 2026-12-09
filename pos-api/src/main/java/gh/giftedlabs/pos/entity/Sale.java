@@ -80,11 +80,27 @@ public class Sale {
     @Column(name = "cart_discount", nullable = false, updatable = false)
     private long cartDiscount;
 
+    /**
+     * What the customer's agreed rate took off the price. Already inside
+     * {@link #subtotal} — the rate is in the price — so it is here only for
+     * the receipt to tell the customer.
+     */
+    @Column(name = "customer_saving", nullable = false, updatable = false)
+    private long customerSaving;
+
     @Column(name = "total", nullable = false, updatable = false)
     private long total;
 
     @Column(name = "change_due", nullable = false, updatable = false)
     private long changeDue;
+
+    /** FR-SET-01: tax added on top of the discounted lines; already inside {@link #total}. */
+    @Column(name = "tax_total", nullable = false, updatable = false)
+    private long taxTotal;
+
+    /** The rate charged, frozen so a reprint shows what the customer paid. */
+    @Column(name = "tax_rate_percent", nullable = false, updatable = false, precision = 5, scale = 2)
+    private java.math.BigDecimal taxRatePercent = java.math.BigDecimal.ZERO;
 
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.NAMED_ENUM)
@@ -147,7 +163,19 @@ public class Sale {
 
     /** Set once, by the service that priced the sale. */
     public void recordCartDiscount(long pesewas) { this.cartDiscount = pesewas; }
+    public long getCustomerSaving() { return customerSaving; }
+
+    /** Set once, by the service that priced the sale. */
+    public void recordCustomerSaving(long pesewas) { this.customerSaving = pesewas; }
     public long getTotal() { return total; }
+    public long getTaxTotal() { return taxTotal; }
+    public java.math.BigDecimal getTaxRatePercent() { return taxRatePercent; }
+
+    /** Set once, by the service that priced the sale. */
+    public void recordTax(java.math.BigDecimal ratePercent, long pesewas) {
+        this.taxRatePercent = ratePercent;
+        this.taxTotal = pesewas;
+    }
     public long getChangeDue() { return changeDue; }
     public Status getStatus() { return status; }
     public String getVoidReason() { return voidReason; }

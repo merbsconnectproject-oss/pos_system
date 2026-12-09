@@ -42,4 +42,10 @@ public final class ShippedRoleGrants implements RolePermissionService {
     public Map<Role, Set<Permission>> resetToDefaults(Role role, PosPrincipal actor, String clientIp) {
         return current();
     }
+
+    @Override
+    public boolean adopt(Map<String, java.util.List<String>> matrix) {
+        throw new UnsupportedOperationException(
+                "a unit test on the shipped defaults should not be changing them");
+    }
 }

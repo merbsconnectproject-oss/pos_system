@@ -40,6 +40,8 @@ import java.util.UUID;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -204,6 +206,59 @@ class ShiftControllerTest {
     class Closing {
 
         @Test
+        @DisplayName("the change handed back comes out of the expected cash — BR-14")
+        void netsTheChange() throws Exception {
+            Session session = signIn(ownerName);
+            String shiftId = open(session, terminalId, 20000);
+
+            // A 60.00 sale paid with a 100.00 note: 40.00 goes back as change,
+            // so the drawer gained 60.00, not 100.00.
+            sellFor(session, "6000", 10000);
+
+            mvc.perform(session.authorise(post("/api/shifts/" + shiftId + "/close"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(Map.of("countedCash", 26000))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.expectedCash").value(26000))
+                    .andExpect(jsonPath("$.variance").value(0))
+                    .andExpect(jsonPath("$.takingsByMethod.cash").value(6000));
+        }
+
+        @Test
+        @DisplayName("tax from Settings is charged on top and lands in the drawer — FR-SET-01")
+        void chargesTheConfiguredTax() throws Exception {
+            Session session = signIn(ownerName);
+            saveTax(session, true, "15");
+            try {
+                String shiftId = open(session, terminalId, 0);
+
+                // 60.00 + 15% = 69.00 due; a payment of only 60.00 falls short.
+                mvc.perform(session.authorise(post("/api/sales"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsString(saleFor(session, "6000", 6000))))
+                        .andExpect(status().is4xxClientError());
+
+                MvcResult sold = mvc.perform(session.authorise(post("/api/sales"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsString(saleFor(session, "6000", 7000))))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.taxTotal").value(900))
+                        .andExpect(jsonPath("$.total").value(6900))
+                        .andExpect(jsonPath("$.changeDue").value(100))
+                        .andReturn();
+                assertThat(sold.getResponse().getContentAsString()).contains("\"taxRatePercent\":15");
+
+                mvc.perform(session.authorise(post("/api/shifts/" + shiftId + "/close"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsString(Map.of("countedCash", 6900))))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.expectedCash").value(6900));
+            } finally {
+                saveTax(session, false, "0");
+            }
+        }
+
+        @Test
         @DisplayName("expected is float + cash sales − payouts, and variance is recorded — BR-14, FR-CASH-05")
         void computesExpectedAndVariance() throws Exception {
             Session session = signIn(ownerName);
@@ -355,8 +410,51 @@ class ShiftControllerTest {
 
     /** One cash sale, so the shift has takings to count. */
     private void sellFor(Session session, String pesewas) throws Exception {
+        sellFor(session, pesewas, Long.parseLong(pesewas));
+    }
+
+    /** One cash sale paid with {@code tendered}, the rest handed back as change. */
+    private void sellFor(Session session, String pesewas, long tendered) throws Exception {
+        mvc.perform(session.authorise(post("/api/sales"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(saleFor(session, pesewas, tendered))))
+                .andExpect(status().isCreated());
+    }
+
+    /** FR-SET-01: switch tax on or off through Settings, as the owner would. */
+    private void saveTax(Session session, boolean enabled, String ratePercent) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("companyName", "Shift Test Co");
+        body.put("taxEnabled", enabled);
+        body.put("taxRatePercent", ratePercent);
+        body.put("currencyCode", "GHS");
+        body.put("currencySymbol", "GH₵");
+        body.put("cashRounding", "EXACT");
+        body.put("receiptPrinterWidth", "80mm");
+        body.put("autoPrintReceipt", true);
+        body.put("showCashierOnReceipt", true);
+        body.put("accentColor", "#F97316");
+        body.put("fontFamily", "JAKARTA");
+        body.put("fontScalePercent", 100);
+        body.put("cloudSyncIntervalMinutes", 15);
+        body.put("thresholds", Map.of(
+                "idleLockMinutes", 10,
+                "adjustmentApprovalPesewas", 50_000L,
+                "cashVariancePesewas", 2_000L,
+                "discountCeilingByRole", Map.of("owner", 100, "manager", 25, "cashier", 10, "storekeeper", 0)));
+        body.put("enforceFloorPriceApproval", true);
+        body.put("enforceVoidApproval", true);
+        body.put("enforceBlindShiftCount", true);
+        mvc.perform(session.authorise(put("/api/settings"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(body)))
+                .andExpect(status().isOk());
+    }
+
+    /** A one-line cash sale request for a fresh product priced at {@code pesewas}. */
+    private Map<String, Object> saleFor(Session session, String pesewas, long tendered) throws Exception {
         Map<String, Object> product = new LinkedHashMap<>();
-        product.put("name", "Cash Item " + run + "-" + pesewas);
+        product.put("name", "Cash Item " + run + "-" + pesewas + "-" + UUID.randomUUID().toString().substring(0, 4));
         product.put("category", "Hardware & Tools");
         product.put("brand", "Generic");
         product.put("baseUnit", "pcs");
@@ -384,7 +482,7 @@ class ShiftControllerTest {
         Map<String, Object> payment = new LinkedHashMap<>();
         payment.put("id", UUID.randomUUID().toString());
         payment.put("method", "cash");
-        payment.put("amount", Long.parseLong(pesewas));
+        payment.put("amount", tendered);
 
         Map<String, Object> sale = new LinkedHashMap<>();
         sale.put("id", UUID.randomUUID().toString());
@@ -392,11 +490,7 @@ class ShiftControllerTest {
         sale.put("terminalId", terminalId.toString());
         sale.put("items", List.of(line));
         sale.put("payments", List.of(payment));
-
-        mvc.perform(session.authorise(post("/api/sales"))
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsString(sale)))
-                .andExpect(status().isCreated());
+        return sale;
     }
 
     private record Session(MockHttpSession http, String csrfToken) {

@@ -143,6 +143,41 @@ public class RolePermissionServiceImpl implements RolePermissionService {
         return replace(role, role.baseline(), actor, clientIp);
     }
 
+    @Override
+    @Transactional
+    public boolean adopt(Map<String, java.util.List<String>> matrix) {
+        boolean changed = false;
+        for (var entry : matrix.entrySet()) {
+            Set<String> wanted = new java.util.TreeSet<>(entry.getValue() == null ? java.util.List.of() : entry.getValue());
+            Set<String> held = new java.util.TreeSet<>(jdbc.queryForList(
+                    "select permission_code from role_permission where role_key = ?", String.class, entry.getKey()));
+            if (wanted.equals(held)) continue;
+
+            jdbc.update("delete from role_permission where role_key = ?", entry.getKey());
+            for (String code : wanted) {
+                jdbc.update("insert into role_permission (role_key, permission_code) values (?, ?)",
+                        entry.getKey(), code);
+            }
+            changed = true;
+        }
+        if (!changed) return false;
+
+        // After commit: a pull that fails half-way must not leave this
+        // computer's sign-ins running on a matrix the database never kept.
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            reload();
+                        }
+                    });
+        } else {
+            reload();
+        }
+        return true;
+    }
+
     // --- internals ----------------------------------------------------------
 
     private void reload() {

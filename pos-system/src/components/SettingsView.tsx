@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { settingsApi } from '../settingsApi';
+import { settingsApi, type OutletSections, type OutletSettings } from '../settingsApi';
 import { backupsApi, formatAge, formatBytes, type BackupStatusWire } from '../backupsApi';
-import { syncApi, staleness, type SyncStatus } from '../syncApi';
+import { syncApi, staleness, useIsBranch, type SyncBranch, type SyncStatus } from '../syncApi';
 import { InfoHint } from './InfoHint';
+import { RecoveryKitPanel } from './RecoveryKitPanel';
 import { UserPermissionsModal } from './UserPermissionsModal';
 import { receiptsApi } from '../receiptsApi';
+import { printReceipt } from '../printService';
 import type { TerminalWire } from '../salesApi';
 import { exportApi } from '../exportApi';
 import {
@@ -73,6 +75,8 @@ import { ACCENT_PRESETS, DEFAULT_ACCENT, isBlue } from '../accent';
 import { FONT_CHOICES } from '../typography';
 
 interface SettingsViewProps {
+  /** Head office: an outlet's own settings changed; the till re-reads what it runs on. */
+  onOutletSettingsChanged?: () => void;
   currentOutlet: Outlet;
   outlets: Outlet[];
   onAddOutlet: (outlet: Outlet) => void;
@@ -169,7 +173,36 @@ const SETTINGS_TABS: {
   { key: 'sync', label: 'Cloud Sync', hint: 'Control automatic cloud uploads and sync data now', icon: CloudUpload, requires: 'sync.push' },
 ];
 
-export const SettingsView: React.FC<SettingsViewProps> = ({
+/** Head office, editing one outlet rather than the default. */
+interface OutletScope {
+  outlet: Outlet;
+  sections: OutletSections;
+  busy: boolean;
+}
+
+/** The sections an outlet can hold apart from the default, and the tabs they live on. */
+const SECTION_LABELS: Record<keyof OutletSections, string> = {
+  receipts: 'Hardware & receipts',
+  approvals: 'Approvals & limits',
+  tax: 'Tax',
+  sync: 'Cloud Sync frequency',
+};
+const PER_OUTLET_TABS: SettingsTab[] = ['general', 'security', 'thresholds', 'printers', 'sync'];
+
+interface SettingsWorkspaceProps extends SettingsViewProps {
+  outletScope: OutletScope | null;
+  onSetSection: (section: keyof OutletSections, custom: boolean) => void;
+  scopeBar: React.ReactNode;
+  initialTab?: SettingsTab;
+  onTabChange: (tab: SettingsTab) => void;
+}
+
+const SettingsWorkspace: React.FC<SettingsWorkspaceProps> = ({
+  outletScope,
+  onSetSection,
+  scopeBar,
+  initialTab,
+  onTabChange,
   currentOutlet,
   outlets,
   onAddOutlet,
@@ -194,13 +227,80 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onCreateTerminal,
   onIssueTerminalBlock,
 }) => {
+  // A branch takes its stores, staff and role permissions from head office,
+  // and the server refuses changes to them here; the tabs would only offer
+  // buttons that fail. What a role may do is set once, at head office, and
+  // reaches every branch within a couple of minutes (PublishOnAdminChange).
+  const isBranch = useIsBranch();
+  const headOfficeTabs: SettingsTab[] = ['outlets', 'users', 'permissions'];
   // Only the sections this user may open exist at all (L-09).
-  const visibleTabs = SETTINGS_TABS.filter((item) => permissions.has(item.requires));
-  const canManageUsers = permissions.has('user.manage');
+  const visibleTabs = SETTINGS_TABS.filter((item) =>
+    permissions.has(item.requires) && !(isBranch && headOfficeTabs.includes(item.key)));
+  const canManageUsers = permissions.has('user.manage') && !isBranch;
   const [thresholdDraft, setThresholdDraft] = useState(generalSettings.thresholds);
   const [activeTab, setActiveTab] = useState<SettingsTab>(
-    () => SETTINGS_TABS.find((item) => permissions.has(item.requires))?.key || 'appearance',
+    () => initialTab ?? SETTINGS_TABS.find((item) => permissions.has(item.requires))?.key ?? 'appearance',
   );
+  // Kept by the wrapper, which remounts this screen when the outlet changes.
+  useEffect(() => { onTabChange(activeTab); }, [activeTab, onTabChange]);
+
+  // A branch's receipt settings are head office's until it overrides them.
+  const branchReceiptsLocked = isBranch && generalSettings.receiptsFromHeadOffice
+    && !generalSettings.receiptsLocalOverride;
+  /** Whether a section shows values it cannot change here. */
+  const sectionLocked = (section: keyof OutletSections) =>
+    Boolean(outletScope && !outletScope.sections[section])
+    || (section === 'receipts' && branchReceiptsLocked);
+
+  /**
+   * Head office, in one outlet: is this section the outlet's own, or the
+   * default? Switching saves at once — to custom starting from the values on
+   * screen, back to the default by dropping the outlet's own.
+   */
+  const sectionScope = (section: keyof OutletSections) => {
+    if (!outletScope) return null;
+    const custom = outletScope.sections[section];
+    return (
+      <div className="flex flex-col gap-2 rounded-xl border border-slate-300 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="text-[11px] text-slate-600">
+          <span className="font-bold text-slate-800">{SECTION_LABELS[section]}</span> at{' '}
+          <span className="font-bold text-slate-800">{outletScope.outlet.name}</span>
+          {custom ? ': its own settings, sent to this outlet only.' : ': follows the all-outlets default.'}
+        </div>
+        <div className="inline-flex shrink-0 rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-bold">
+          <button
+            type="button"
+            disabled={outletScope.busy || !custom}
+            onClick={() => onSetSection(section, false)}
+            className={`rounded-md px-3 py-1.5 cursor-pointer disabled:cursor-default ${!custom ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            Use default
+          </button>
+          <button
+            type="button"
+            disabled={outletScope.busy || custom}
+            onClick={() => onSetSection(section, true)}
+            className={`rounded-md px-3 py-1.5 cursor-pointer disabled:cursor-default ${custom ? 'bg-accent-500 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+          >
+            Custom for this outlet
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  /** In one outlet, a part of a section that stays the same for every outlet. */
+  const sharedNote = (sentence: string) => outletScope && (
+    <p className="text-[11px] text-slate-500">
+      {sentence} Change them under <span className="font-bold">All outlets (default)</span>.
+    </p>
+  );
+  // The role arrives after the first render; leave a tab it has just hidden.
+  useEffect(() => {
+    if (!visibleTabs.some((item) => item.key === activeTab) && visibleTabs.length > 0) {
+      setActiveTab(visibleTabs[0].key);
+    }
+  }, [visibleTabs, activeTab]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // BR-6 · FR-SET-05: registering a counter and re-blocking one.
@@ -281,7 +381,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [syncBusy, setSyncBusy] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncResult, setSyncResult] = useState<string | null>(null);
-  const [syncOutletId, setSyncOutletId] = useState<string>('');
+  const [syncBranches, setSyncBranches] = useState<SyncBranch[] | null>(null);
   const [cloudSyncIntervalMinutes, setCloudSyncIntervalMinutes] = useState(
     generalSettings.cloudSyncIntervalMinutes,
   );
@@ -316,6 +416,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [receiptHeader, setReceiptHeader] = useState(generalSettings.receiptHeaderMessage);
   const [receiptFooter, setReceiptFooter] = useState(generalSettings.receiptFooterPolicy);
   const [autoPrint, setAutoPrint] = useState(generalSettings.autoPrintReceipt);
+  const [printMinimum, setPrintMinimum] = useState(generalSettings.receiptPrintMinimum);
   const [showCashier, setShowCashier] = useState(generalSettings.showCashierOnReceipt);
 
   // Stores & Branches State
@@ -494,6 +595,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       receiptHeaderMessage: receiptHeader,
       receiptFooterPolicy: receiptFooter,
       autoPrintReceipt: autoPrint,
+      receiptPrintMinimum: Math.max(0, printMinimum || 0),
       showCashierOnReceipt: showCashier,
     };
     onUpdateGeneralSettings(updated);
@@ -502,10 +604,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       action: 'UPDATE_PRINTER_SETTINGS',
       entity: 'Hardware Config',
       outletName: currentOutlet.name,
-      details: `Updated receipt format to ${printerWidth}, auto-print: ${autoPrint}, cashier tag: ${showCashier}`,
+      details: `Updated receipt format to ${printerWidth}, auto-print: ${autoPrint}${autoPrint && printMinimum > 0 ? ` from ${generalSettings.currencySymbol} ${printMinimum.toFixed(2)}` : ''}, cashier tag: ${showCashier}`,
     });
     showToast('Printer & thermal receipt template saved successfully.');
   };
+
+  /** Branch: keep this shop's receipt settings, or go back to head office's. */
+  const handleSetReceiptsOverride = (on: boolean) => {
+    onUpdateGeneralSettings({
+      ...generalSettings,
+      receiptPrinterWidth: printerWidth,
+      receiptHeaderMessage: receiptHeader,
+      receiptFooterPolicy: receiptFooter,
+      autoPrintReceipt: autoPrint,
+      receiptPrintMinimum: Math.max(0, printMinimum || 0),
+      showCashierOnReceipt: showCashier,
+      receiptsLocalOverride: on,
+    });
+    showToast(on
+      ? 'This shop now keeps its own receipt settings.'
+      : "Head office's receipt settings are back in use.");
+  };
+
+  // Going back to head office's replaces the values under the form; show them.
+  useEffect(() => {
+    setPrinterWidth(generalSettings.receiptPrinterWidth);
+    setReceiptHeader(generalSettings.receiptHeaderMessage);
+    setReceiptFooter(generalSettings.receiptFooterPolicy);
+    setAutoPrint(generalSettings.autoPrintReceipt);
+    setPrintMinimum(generalSettings.receiptPrintMinimum);
+    setShowCashier(generalSettings.showCashierOnReceipt);
+  }, [generalSettings.receiptPrinterWidth, generalSettings.receiptHeaderMessage,
+      generalSettings.receiptFooterPolicy, generalSettings.autoPrintReceipt,
+      generalSettings.receiptPrintMinimum, generalSettings.showCashierOnReceipt]);
 
   // ==========================================
   // STORES & BRANCHES
@@ -1067,6 +1198,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  // FR-OUT-02: the outlet being edited, with its own logo or the business's.
+  const [outletLogoVersion, setOutletLogoVersion] = useState(() => Date.now());
+  const [outletHasLogo, setOutletHasLogo] = useState(Boolean(outletScope?.outlet.logoUrl));
+  const handleOutletLogo = async (file: File | null) => {
+    if (!outletScope) return;
+    setLogoBusy(true);
+    setLogoError(null);
+    try {
+      if (file) await settingsApi.uploadOutletLogo(outletScope.outlet.id, file);
+      else await settingsApi.removeOutletLogo(outletScope.outlet.id);
+      setOutletHasLogo(Boolean(file));
+      setOutletLogoVersion(Date.now());
+      showToast(file ? `Logo saved for ${outletScope.outlet.name}.` : `${outletScope.outlet.name} prints the business logo again.`);
+    } catch (failure) {
+      setLogoError(failure instanceof Error ? failure.message : 'The logo could not be saved.');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
   const handleLogoRemoved = async () => {
     setLogoBusy(true);
     setLogoError(null);
@@ -1100,6 +1251,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
     return () => { current = false; };
   }, [printerWidth]);
+
+  /**
+   * FR-RCPT-08 · FR-SET-05: a real test print. The sample above goes to this
+   * counter's printer through the same path as a sale, so a printer that is
+   * off, unplugged or on the wrong width shows up here and not with a
+   * customer waiting.
+   */
+  const [testPrint, setTestPrint] = useState<{ state: 'idle' | 'sending' | 'ok' | 'failed'; detail?: string }>({ state: 'idle' });
+  const handleTestPrint = async () => {
+    setTestPrint({ state: 'sending' });
+    try {
+      const sample = await receiptsApi.preview(printerWidth === '58mm' ? '58mm' : '80mm');
+      const result = await printReceipt({
+        receiptNumber: 'TEST PRINT',
+        paperWidth: sample.width,
+        isReprint: false,
+        payload: sample.escPos,
+      });
+      if (!('reason' in result)) {
+        setTestPrint({ state: 'ok', detail: result.printer ? `Sent to ${result.printer}.` : 'Sent to the printer.' });
+      } else {
+        setTestPrint({ state: 'failed', detail: result.reason === 'printer-offline'
+          ? `The printer did not answer: ${result.detail}. Check it is on, has paper and is plugged in.`
+          : `The print service did not answer: ${result.detail}` });
+      }
+    } catch (failure) {
+      setTestPrint({ state: 'failed', detail: failure instanceof Error ? failure.message : 'The test print could not be prepared.' });
+    }
+  };
 
   const handleToggleUserActive = (userId: string) => {
     const userToToggle = users.find((u) => u.id === userId);
@@ -1144,7 +1324,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       outletName: currentOutlet.name,
       details: `Saved permission matrix changes for role "${selectedRoleForEdit}"`,
     });
-    showToast('Role permissions matrix saved successfully.');
+    showToast('Role permissions saved. Branches that are online apply them within about two minutes.');
   };
 
   const handleSaveThresholds = () => {
@@ -1180,15 +1360,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return matchSearch && matchOutlet;
   });
 
+  const canSeeBranches = permissions.has('settings.general');
+
   /** What this instance has and has not sent. Re-read after every action. */
   const loadSyncStatus = React.useCallback(async () => {
     try {
-      setSyncStatus(await syncApi.status());
+      const status = await syncApi.status();
+      setSyncStatus(status);
       setSyncError(null);
+      // Head office's table of branches. A failure here leaves the table out
+      // rather than replacing the status with an error.
+      if (status.role === 'HEAD_OFFICE' && status.configured && canSeeBranches) {
+        setSyncBranches(await syncApi.branches().catch(() => null));
+      } else {
+        setSyncBranches(null);
+      }
     } catch (failure) {
       setSyncError(failure instanceof Error ? failure.message : 'Could not read the sync status');
     }
-  }, []);
+  }, [canSeeBranches]);
 
   useEffect(() => {
     if (activeTab === 'sync' && permissions.has('sync.push')) void loadSyncStatus();
@@ -1381,9 +1571,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       {/* Active Module Panel */}
       <div className="space-y-6">
+          {scopeBar}
+          {outletScope && !PER_OUTLET_TABS.includes(activeTab) && (
+            <div className="rounded-xl border border-slate-300 bg-slate-50 p-3 text-[11px] text-slate-600">
+              This section is the same for every outlet; changes here apply to all of them, not
+              just <span className="font-bold text-slate-800">{outletScope.outlet.name}</span>.
+            </div>
+          )}
           {/* TAB 1: GENERAL STORE PROFILE & TAX */}
           {activeTab === 'general' && permissions.has('settings.general') && (
             <div className="bg-white rounded-xl border border-slate-300 p-6 shadow-2xs space-y-6">
+              {isBranch && (
+                <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div className="leading-relaxed">
+                    The business name, tax, currency and rounding come from head office and are kept
+                    in step automatically. Change them at head office; this branch cannot save them.
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between pb-4 border-b border-slate-200">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
@@ -1395,13 +1601,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   onClick={handleSaveGeneral}
-                  className="flex items-center gap-2 bg-accent-500 hover:bg-accent-600 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                  disabled={Boolean(outletScope) && sectionLocked('tax')}
+                  className="flex items-center gap-2 bg-accent-500 hover:bg-accent-600 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Save className="w-4 h-4" />
                   <span>Save Changes</span>
                 </button>
               </div>
 
+              {outletScope && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-700">Receipt logo for {outletScope.outlet.name}</label>
+                  <div className="flex flex-wrap items-center gap-3 p-3 bg-slate-50 border border-slate-300 rounded-xl">
+                    {outletHasLogo ? (
+                      <img
+                        src={`/api/settings/outlets/${outletScope.outlet.id}/logo?v=${outletLogoVersion}`}
+                        alt={`${outletScope.outlet.name} logo`}
+                        className="h-12 w-auto max-w-[160px] object-contain bg-white rounded-lg border border-slate-200 p-1"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-slate-500">Uses the business logo.</span>
+                    )}
+                    <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white text-[11px] font-bold">
+                      {logoBusy ? 'Saving…' : outletHasLogo ? 'Replace' : 'Upload its own'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                        className="hidden"
+                        disabled={logoBusy}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          if (file) void handleOutletLogo(file);
+                          event.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {outletHasLogo && (
+                      <button
+                        type="button"
+                        disabled={logoBusy}
+                        onClick={() => void handleOutletLogo(null)}
+                        className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-bold hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Use business logo
+                      </button>
+                    )}
+                  </div>
+                  {logoError && <p className="text-[11px] font-bold text-rose-700">{logoError}</p>}
+                </div>
+              )}
+
+              {sharedNote('The business name, TIN, currency and rounding are the same for every outlet.')}
+              <fieldset disabled={Boolean(outletScope)} className="min-w-0 disabled:opacity-60">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-slate-700">Company / Enterprise Legal Name</label>
@@ -1500,9 +1751,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </select>
                 </div>
               </div>
+              </fieldset>
 
               {/* Tax Toggle & Rate */}
               <div className="pt-4 border-t border-slate-200 space-y-4">
+                {sectionScope('tax')}
+                <fieldset disabled={sectionLocked('tax')} className="space-y-4 min-w-0 disabled:opacity-60">
                 <div className="flex items-center justify-between p-4 bg-slate-50 rounded-xl border border-slate-300">
                   <div className="space-y-0.5">
                     <div className="text-xs font-bold text-slate-800">Enable Value Added Tax (VAT / NHIL / GETFund)</div>
@@ -1538,6 +1792,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   </div>
                 )}
+                </fieldset>
               </div>
 
               {/* Outlets Overview */}
@@ -1586,7 +1841,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
 
           {/* TAB 2: STORES & BRANCHES */}
-          {activeTab === 'outlets' && permissions.has('settings.general') && (
+          {activeTab === 'outlets' && permissions.has('settings.general') && !isBranch && (
             <div className="bg-white rounded-xl border border-slate-300 p-5 shadow-2xs space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
                 <div>
@@ -1753,16 +2008,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="leading-relaxed">
                   <strong className="font-bold">Set up outlet computer</strong> produces a{' '}
                   <span className="font-mono">.radiance-setup</span> file for that branch's till.
-                  Publish the branch's configuration first, under Cloud Sync. The file carries this
-                  workspace's cloud keys in the clear, so it is a credential: carry it to the counter,
-                  enroll the computer, then delete it.
+                  The branch's settings are published with it, so the till has everything on its
+                  first start. The file carries this workspace's cloud keys in the clear, so it is a
+                  credential: carry it to the counter, enroll the computer, then delete it.
                 </div>
               </div>
             </div>
           )}
 
           {/* TAB 3: USER ACCOUNTS & STAFF MANAGEMENT */}
-          {activeTab === 'users' && permissions.has('user.manage') && (
+          {activeTab === 'users' && canManageUsers && (
             <div className="bg-white rounded-xl border border-slate-300 p-5 shadow-2xs space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
                 <div>
@@ -1963,7 +2218,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           )}
 
           {/* TAB 3: ROLES & PERMISSIONS MATRIX */}
-          {activeTab === 'permissions' && permissions.has('user.manage') && (
+          {activeTab === 'permissions' && canManageUsers && (
             <div className="bg-white rounded-xl border border-slate-300 p-6 shadow-2xs space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
                 <div>
@@ -2095,7 +2350,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   onClick={handleSaveSecurity}
-                  className="flex items-center gap-2 bg-accent-500 hover:bg-accent-600 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                  disabled={sectionLocked('approvals')}
+                  className="flex items-center gap-2 bg-accent-500 hover:bg-accent-600 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Save className="w-4 h-4" />
                   <span>Update Security</span>
@@ -2162,7 +2418,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               {/* Policy Enforcements */}
-              <div className="space-y-3 pt-2">
+              {sectionScope('approvals')}
+              <fieldset disabled={sectionLocked('approvals')} className="space-y-3 pt-2 min-w-0 disabled:opacity-60">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Mandatory Policy Enforcements
                 </div>
@@ -2219,7 +2476,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     />
                   </div>
                 </div>
-              </div>
+              </fieldset>
             </div>
           )}
 
@@ -2236,14 +2493,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   onClick={handleSaveThresholds}
-                  className="flex cursor-pointer items-center gap-2 rounded-xl bg-accent-500 px-4 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-accent-600"
+                  disabled={sectionLocked('approvals')}
+                  className="flex cursor-pointer items-center gap-2 rounded-xl bg-accent-500 px-4 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-accent-600 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Save className="h-4 w-4" />
                   <span>Save thresholds</span>
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {sectionScope('approvals')}
+              <fieldset disabled={sectionLocked('approvals')} className="grid grid-cols-1 gap-4 md:grid-cols-3 min-w-0 disabled:opacity-60">
                 <label className="block text-xs font-bold text-slate-700">
                   Idle lock (minutes)
                   <input
@@ -2297,9 +2556,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     FR-CASH-06 — a written note is required past this.
                   </span>
                 </label>
-              </div>
+              </fieldset>
 
-              <div className="space-y-3 border-t border-slate-200 pt-5">
+              <fieldset disabled={Boolean(outletScope)} className="space-y-3 border-t border-slate-200 pt-5 min-w-0 disabled:opacity-60">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Discount ceiling per role (FR-POS-10)
                 </div>
@@ -2329,7 +2588,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <p className="text-[11px] text-slate-500">
                   A cashier attempting more than their ceiling needs manager approval by PIN.
                 </p>
-              </div>
+                {sharedNote('Discount ceilings are the same for every outlet.')}
+              </fieldset>
             </div>
           )}
 
@@ -2344,16 +2604,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <button
                   onClick={handleSavePrinters}
-                  className="flex items-center gap-2 bg-accent-500 hover:bg-accent-600 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                  disabled={sectionLocked('receipts')}
+                  className="flex items-center gap-2 bg-accent-500 hover:bg-accent-600 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Save className="w-4 h-4" />
                   <span>Save Receipt Format</span>
                 </button>
               </div>
 
+              {sectionScope('receipts')}
+              {isBranch && generalSettings.receiptsFromHeadOffice && (
+                // The shop's choice, not head office's: head office cannot see
+                // the printer on this counter. Off again restores what it sent.
+                <div className="flex flex-col gap-2 rounded-xl border border-slate-300 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="text-[11px] text-slate-600">
+                    {generalSettings.receiptsLocalOverride
+                      ? "This shop uses its own receipt settings. Head office's changes to them do not apply here."
+                      : "Set by head office. Override to keep this shop's own receipt and printer settings."}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSetReceiptsOverride(!generalSettings.receiptsLocalOverride)}
+                    className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] font-bold cursor-pointer ${
+                      generalSettings.receiptsLocalOverride
+                        ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                        : 'bg-slate-900 text-white hover:bg-black'
+                    }`}
+                  >
+                    {generalSettings.receiptsLocalOverride ? "Go back to head office's" : 'Override on this shop'}
+                  </button>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 {/* Form Controls */}
-                <div className="lg:col-span-7 space-y-4">
+                <fieldset disabled={sectionLocked('receipts')} className="lg:col-span-7 space-y-4 min-w-0 disabled:opacity-60">
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-slate-700">Thermal Paper Width</label>
                     <div className="grid grid-cols-2 gap-3">
@@ -2410,14 +2695,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
 
                   <div className="space-y-3 pt-2">
-                    <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-300">
-                      <span className="text-xs font-bold text-slate-800">Auto-Print on Completed Sale</span>
-                      <input
-                        type="checkbox"
-                        checked={autoPrint}
-                        onChange={(e) => setAutoPrint(e.target.checked)}
-                        className="w-4 h-4 accent-accent-500 rounded cursor-pointer"
-                      />
+                    <div className="p-3 bg-slate-50 rounded-xl border border-slate-300 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-slate-800">Auto-Print on Completed Sale</span>
+                        <input
+                          type="checkbox"
+                          checked={autoPrint}
+                          onChange={(e) => setAutoPrint(e.target.checked)}
+                          className="w-4 h-4 accent-accent-500 rounded cursor-pointer"
+                        />
+                      </div>
+                      {autoPrint && (
+                        <label className="flex items-center justify-between gap-3">
+                          <span className="text-[11px] text-slate-600">
+                            Only for bills of {generalSettings.currencySymbol} or more (0 prints every sale)
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={printMinimum}
+                            onChange={(e) => setPrintMinimum(Number(e.target.value))}
+                            className="w-24 px-2 py-1 text-xs text-right bg-white border border-slate-300 rounded-lg focus:outline-accent-500"
+                          />
+                        </label>
+                      )}
+                      <p className="text-[11px] text-slate-500">
+                        Every sale keeps its receipt either way. The cashier can switch printing on or off for a
+                        sale at checkout, and print an unprinted receipt from the completed-sale screen.
+                      </p>
                     </div>
 
                     <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-300">
@@ -2430,7 +2736,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       />
                     </div>
                   </div>
-                </div>
+                </fieldset>
 
                 {/* FR-RCPT-09: the server's own renderer, at this width. */}
                 <div className="lg:col-span-5 bg-slate-100 p-4 rounded-xl border border-slate-300 flex flex-col items-center">
@@ -2461,6 +2767,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <p className="mt-2 text-[10px] text-slate-400 text-center">
                     {printerWidth === '80mm' ? '48' : '32'} columns, as the printer receives it.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleTestPrint()}
+                    disabled={testPrint.state === 'sending'}
+                    className="mt-3 inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <Printer className="w-4 h-4" />
+                    {testPrint.state === 'sending' ? 'Printing…' : 'Print test receipt'}
+                  </button>
+                  {testPrint.state === 'ok' && <p role="status" className="mt-2 text-xs font-semibold text-emerald-700 text-center">{testPrint.detail}</p>}
+                  {testPrint.state === 'failed' && <p role="alert" className="mt-2 text-xs font-semibold text-rose-700 text-center">{testPrint.detail}</p>}
                 </div>
               </div>
             </div>
@@ -3118,18 +3435,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
+              <RecoveryKitPanel />
+
               <CatalogueResetPanel onBackupTaken={() => void loadBackupStatus()} />
             </div>
           )}
 
           {/* TAB 8: CLOUD SYNC — the two R2 channels */}
-          {activeTab === 'sync' && permissions.has('sync.push') && (
+          {activeTab === 'sync' && permissions.has('sync.push') && (() => {
+            const branchComputer = syncStatus?.role === 'BRANCH';
+            const canAdminister = permissions.has('settings.general');
+            const unconfigured = !syncStatus?.configured;
+            return (
             <div className="bg-white rounded-xl border border-slate-300 p-6 shadow-2xs space-y-6">
               <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
                 <div>
                   <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                     Cloud Sync
-                    <InfoHint text="Configuration comes down from cloud storage; trading uploads to it. Neither is needed to sell — a shop trades through any outage." />
+                    <InfoHint text={branchComputer
+                      ? 'This shop sends its sales to head office and receives products, prices and staff from it. Selling never waits for the internet.'
+                      : 'Head office sends products, prices and staff to every branch and receives their sales. Selling never waits for the internet.'} />
                   </h2>
                   <p className="text-xs text-slate-500">
                     {syncStatus
@@ -3150,19 +3475,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               {/* No bucket, no channels. Said plainly rather than by every
                   button failing one at a time. */}
-              {syncStatus && !syncStatus.configured && (
+              {syncStatus && unconfigured && (
                 <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-300 text-xs font-bold text-amber-900">
-                  No storage bucket is configured, so nothing can be published or sent.
-                  Add the off-site keys in the environment and restart.
+                  Cloud Sync is not set up on this computer, so nothing can be sent or received.
+                  It is set up when the computer is installed with its setup file.
                 </div>
               )}
 
               {syncStatus && (
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[11px]">
                   <div>
-                    <span className="text-slate-400 block">This instance:</span>
+                    <span className="text-slate-400 block">This computer:</span>
                     <span className="font-bold text-slate-800">
-                      {syncStatus.mode === 'CONSOLIDATOR' ? 'Cloud console' : 'Shop counter'}
+                      {syncStatus.mode === 'CONSOLIDATOR'
+                        ? 'Cloud console'
+                        : branchComputer ? 'Branch' : 'Head office'}
                       {syncStatus.outletCode ? ` · ${syncStatus.outletCode}` : ''}
                     </span>
                   </div>
@@ -3171,17 +3498,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {/* Not an alarm. The till does not need the network to
                         trade; this only says how far behind Cloud Sync is. */}
                     <span className={`font-bold ${syncStatus.pendingRows > 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                      {syncStatus.pendingRows === 0 ? 'nothing' : `${syncStatus.pendingRows} row(s)`}
+                      {syncStatus.pendingRows === 0 ? 'nothing' : `${syncStatus.pendingRows} record(s)`}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-400 block">Last sent:</span>
                     <span className="font-bold text-slate-800">{staleness(syncStatus.lastPushedAt)}</span>
                   </div>
-                  <div>
-                    <span className="text-slate-400 block">Configuration pulled:</span>
-                    <span className="font-bold text-slate-800">{staleness(syncStatus.configPulledAt)}</span>
-                  </div>
+                  {branchComputer && (
+                    <div>
+                      <span className="text-slate-400 block">Settings from head office:</span>
+                      <span className="font-bold text-slate-800" title={syncStatus.configPublishedAt
+                        ? `Published ${new Date(syncStatus.configPublishedAt).toLocaleString()}` : undefined}>
+                        received {staleness(syncStatus.configPulledAt)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3196,23 +3528,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
 
-              {permissions.has('settings.general') && (
+              {canAdminister && !branchComputer && sectionScope('sync')}
+              {canAdminister && (
                 <div className="rounded-xl border border-accent-200 bg-accent-50/60 p-4">
                   <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                     <div className="max-w-2xl">
                       <label htmlFor="cloud-sync-interval" className="text-xs font-black text-slate-900">
-                        Automatic upload frequency
+                        How often to sync automatically
                       </label>
                       <p className="mt-1 text-[11px] leading-5 text-slate-500">
-                        Choose how often this counter sends pending trading data to Cloud Sync.
-                        Longer intervals reduce cloud requests. Manual sync remains available below.
+                        {branchComputer
+                          ? 'Set by head office. This shop also syncs whenever a shift is closed.'
+                          : outletScope
+                          ? `How often ${outletScope.outlet.name} sends its trading. It also syncs whenever a shift is closed.`
+                          : 'Every branch follows this unless set apart for it. Each also syncs whenever a shift is closed, so the day\'s sales arrive without waiting.'}
                       </p>
                     </div>
+                    {branchComputer ? (
+                      <span className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-700">
+                        Every {formatSyncInterval(generalSettings.cloudSyncIntervalMinutes)}
+                      </span>
+                    ) : (
                     <div className="flex items-center gap-2">
                       <select
                         id="cloud-sync-interval"
                         value={cloudSyncIntervalMinutes}
                         onChange={(event) => setCloudSyncIntervalMinutes(Number(event.target.value))}
+                        disabled={sectionLocked('sync')}
                         className="min-w-40 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800"
                       >
                         <option value={15}>Every 15 minutes</option>
@@ -3227,121 +3569,113 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <button
                         type="button"
                         onClick={handleSaveCloudSyncInterval}
-                        disabled={cloudSyncIntervalMinutes === generalSettings.cloudSyncIntervalMinutes}
+                        disabled={sectionLocked('sync') || cloudSyncIntervalMinutes === generalSettings.cloudSyncIntervalMinutes}
                         className="rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-black disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        Save interval
+                        Save
                       </button>
                     </div>
+                    )}
                   </div>
-                  <p className="mt-3 text-[10px] font-semibold text-slate-500">
-                    Approximately {Math.ceil(1440 / cloudSyncIntervalMinutes)} automatic sync checks per day.
-                  </p>
                 </div>
               )}
 
-              <div className={`grid grid-cols-1 gap-4 ${
-                permissions.has('settings.general') ? 'md:grid-cols-2' : ''
-              }`}>
-                {/* ── Channel 1, down: the owner publishes, a shop pulls ──
-                    Administrators only. Pulling rewrites this counter's staff and
-                    can move its outlet id, which is not a closing-up task. */}
-                {permissions.has('settings.general') && (
-                <div className="p-4 bg-slate-50 rounded-xl border border-slate-300 space-y-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                      <Download className="w-4 h-4 text-accent-500" />
-                      Configuration
-                    </div>
-                    <p className="text-[11px] text-slate-500">
-                      Products, prices, staff and settings. Published by the owner, pulled by each
-                      shop — one direction only, so a branch can never overwrite cloud configuration.
-                    </p>
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="block text-[11px] font-bold text-slate-700">
-                      Publish for a branch
-                    </label>
-                    <select
-                      value={syncOutletId}
-                      onChange={(event) => setSyncOutletId(event.target.value)}
-                      className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-accent-500"
-                    >
-                      <option value="">Choose a branch…</option>
-                      {outlets
-                        .filter((outlet) => outlet.id !== 'all-outlets')
-                        .map((outlet) => (
-                          <option key={outlet.id} value={outlet.id}>{outlet.name}</option>
-                        ))}
-                    </select>
-                    <button
-                      onClick={() => void runSync('Publish', () => syncApi.publishConfiguration(syncOutletId))}
-                      disabled={!syncOutletId || syncBusy !== null || !syncStatus?.configured}
-                      className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
-                    >
-                      <CloudUpload className="w-4 h-4" />
-                      <span>{syncBusy === 'Publish' ? 'Publishing…' : 'Publish configuration'}</span>
-                    </button>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-200">
-                    <button
-                      onClick={() => void runSync('Get configuration', syncApi.getConfiguration)}
-                      disabled={syncBusy !== null || !syncStatus?.configured}
-                      className="w-full flex items-center justify-center gap-2 border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span>{syncBusy === 'Get configuration' ? 'Applying…' : 'Get configuration'}</span>
-                    </button>
-                    <p className="mt-2 text-[10px] text-slate-400 leading-snug">
-                      Safe to run again at any time. This is the button a new counter presses once
-                      the owner has published — it sets the whole shop up.
-                    </p>
-                  </div>
+              {/* ── Head office: every branch, and how current it is ── */}
+              {!branchComputer && canAdminister && syncBranches && (
+                <div className="rounded-xl border border-slate-300 overflow-x-auto">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-slate-50 text-slate-500">
+                      <tr>
+                        <th className="text-left font-bold px-3 py-2">Branch</th>
+                        <th className="text-left font-bold px-3 py-2">Products, prices &amp; staff</th>
+                        <th className="text-left font-bold px-3 py-2">Sales last received</th>
+                        <th className="px-3 py-2" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {syncBranches.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="px-3 py-4 text-center text-slate-500">
+                            No branch has been set up yet. Use Stores &amp; Branches → Set up outlet computer.
+                          </td>
+                        </tr>
+                      )}
+                      {syncBranches.map((branch) => {
+                        const sent = branch.settingsPublishedAt;
+                        const applied = branch.settingsAppliedAt;
+                        const settings = !sent
+                          ? { text: 'Never sent', tone: 'text-amber-700' }
+                          : applied && Date.parse(applied) >= Date.parse(sent)
+                            ? { text: 'Up to date', tone: 'text-emerald-700' }
+                            : { text: `Sent ${staleness(sent)} · waiting for the branch`, tone: 'text-amber-700' };
+                        // A day without sales from an open shop is worth a look.
+                        const quiet = !branch.lastReceivedAt
+                          || Date.now() - Date.parse(branch.lastReceivedAt) > 24 * 60 * 60 * 1000;
+                        return (
+                          <tr key={branch.outletId} className="border-t border-slate-200">
+                            <td className="px-3 py-2">
+                              <span className="font-bold text-slate-800">{branch.name}</span>
+                              <span className="ml-1.5 font-mono text-slate-400">{branch.code}</span>
+                            </td>
+                            <td className={`px-3 py-2 font-bold ${settings.tone}`}>{settings.text}</td>
+                            <td className={`px-3 py-2 font-bold ${quiet ? 'text-amber-700' : 'text-slate-800'}`}>
+                              {staleness(branch.lastReceivedAt)}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <button
+                                onClick={() => void runSync(`Send ${branch.code}`,
+                                  () => syncApi.publishConfiguration(branch.outletId))}
+                                disabled={syncBusy !== null || unconfigured}
+                                title="Changes are sent automatically; this sends them now"
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                {syncBusy === `Send ${branch.code}` ? 'Sending…' : 'Send now'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-                )}
+              )}
 
-                {/* ── Channel 2, up: the shop pushes, the owner ingests ── */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                {/* ── Sales and records, up ── */}
                 <div className="p-4 bg-slate-50 rounded-xl border border-slate-300 space-y-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
                       <CloudUpload className="w-4 h-4 text-accent-500" />
-                      Trading
+                      {branchComputer ? 'Send to head office' : 'Sales from the branches'}
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      Sales, returns, stock, shifts, cash and the audit log. Sent in batches; each
-                      one is numbered, so a missing batch is visible rather than silent.
+                      {branchComputer
+                        ? 'Sales, returns, stock, shifts, expenses, customers, products made here and the activity log. Sent automatically; press to send now.'
+                        : 'Each branch\'s sales, stock, expenses and activity log arrive automatically. Press to check now.'}
                     </p>
                   </div>
 
-                  <button
-                    onClick={() => void runSync('Send', syncApi.push)}
-                    disabled={syncBusy !== null || !syncStatus?.configured}
-                    className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
-                  >
-                    <CloudUpload className="w-4 h-4" />
-                    <span>{syncBusy === 'Send' ? 'Sending…' : 'Sync trading now'}</span>
-                  </button>
-
-                  {permissions.has('settings.general') && (
-                  <div className="pt-2 border-t border-slate-200">
+                  {branchComputer ? (
+                    <button
+                      onClick={() => void runSync('Send', syncApi.push)}
+                      disabled={syncBusy !== null || unconfigured}
+                      className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      <CloudUpload className="w-4 h-4" />
+                      <span>{syncBusy === 'Send' ? 'Sending…' : 'Send now'}</span>
+                    </button>
+                  ) : canAdminister && (
                     <button
                       onClick={() => void runSync('Update', syncApi.ingest)}
-                      disabled={syncBusy !== null || !syncStatus?.configured}
-                      className="w-full flex items-center justify-center gap-2 border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                      disabled={syncBusy !== null || unconfigured}
+                      className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
                     >
                       <RefreshCw className="w-4 h-4" />
-                      <span>{syncBusy === 'Update' ? 'Bringing in…' : 'Update from the shops'}</span>
+                      <span>{syncBusy === 'Update' ? 'Checking…' : 'Check for branch sales now'}</span>
                     </button>
-                    <p className="mt-2 text-[10px] text-slate-400 leading-snug">
-                      The owner presses this. Batches already taken in are skipped, so pressing it
-                      twice changes nothing.
-                    </p>
-                  </div>
                   )}
 
-                  {/* What exactly is waiting, so "12 rows" is checkable. */}
+                  {/* What exactly is waiting, so "12 records" is checkable. */}
                   {syncStatus && Object.keys(syncStatus.pendingByTable).length > 0 && (
                     <div className="pt-2 border-t border-slate-200">
                       <div className="text-[11px] font-bold text-slate-700 mb-1.5">Waiting to send</div>
@@ -3356,16 +3690,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* ── Products, prices and staff, down ── */}
+                <div className="p-4 bg-slate-50 rounded-xl border border-slate-300 space-y-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                      <Download className="w-4 h-4 text-accent-500" />
+                      {branchComputer ? 'From head office' : 'To the branches'}
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      {branchComputer
+                        ? 'Products, staff, role permissions and business settings come from head office and apply automatically. Products added or edited here by permitted staff go up to head office.'
+                        : 'Products, staff, role permissions and business settings. A change made here reaches each branch at the next sync — nothing to press. Use Send now in the table to send one straight away.'}
+                    </p>
+                  </div>
+
+                  {branchComputer && canAdminister && (
+                    <button
+                      onClick={() => void runSync('Get configuration', syncApi.getConfiguration)}
+                      disabled={syncBusy !== null || unconfigured}
+                      className="w-full flex items-center justify-center gap-2 border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 px-3.5 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>{syncBusy === 'Get configuration' ? 'Applying…' : 'Check for new settings now'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <p className="text-[10px] text-slate-400 leading-snug border-t border-slate-200 pt-3">
-                None of this is needed to sell. A shop records every sale locally and trades through
-                any outage; these buttons only decide how current the owner&apos;s view is. Trading
-                is also sent automatically every fifteen minutes, so pressing Send at closing time
-                confirms the day has gone rather than being the only thing that sends it.
+                None of this is needed to sell. Every sale is saved on this computer first, and the
+                shop keeps trading through any internet outage; sync catches up when the line returns.
               </p>
             </div>
-          )}
+            );
+          })()}
 
       </div>
 
@@ -4225,5 +4584,129 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         }}
       />
     </div>
+  );
+};
+
+/**
+ * Settings, for the business default or for one outlet.
+ *
+ * <p>Head office picks which. "All outlets (default)" edits the settings every
+ * outlet runs on; an outlet shows what it runs on, and per section whether
+ * that is the default or its own. A branch has nothing to pick — it edits its
+ * own computer, as before.
+ *
+ * <p>The screen underneath is remounted when the outlet changes or a section
+ * is switched, so its form fields start from the right values instead of
+ * those of the outlet looked at before.
+ */
+export const SettingsView: React.FC<SettingsViewProps> = (props) => {
+  const isBranch = useIsBranch();
+  const canChoose = !isBranch && props.permissions.has('settings.general') && props.outlets.length > 0;
+  const [outletId, setOutletId] = useState<string>('');
+  const [loaded, setLoaded] = useState<OutletSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState(0);
+  const [tab, setTab] = useState<SettingsTab | undefined>(undefined);
+  const { onOutletSettingsChanged } = props;
+
+  const outlet = props.outlets.find((candidate) => candidate.id === outletId) ?? null;
+
+  useEffect(() => {
+    setLoaded(null);
+    setError(null);
+    if (!outletId) return;
+    let active = true;
+    settingsApi.loadOutlet(outletId)
+      .then((settings) => { if (active) { setLoaded(settings); setVersion((at) => at + 1); } })
+      .catch((failure) => {
+        if (active) setError(failure instanceof Error ? failure.message : "That outlet's settings could not be read.");
+      });
+    return () => { active = false; };
+    // The default changing changes what an outlet's default sections show.
+  }, [outletId, props.generalSettings]);
+
+  const save = async (sections: OutletSections, values: GeneralSettings) => {
+    if (!outletId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setLoaded(await settingsApi.saveOutlet(outletId, sections, values));
+      setVersion((at) => at + 1);
+      onOutletSettingsChanged?.();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "That outlet's settings could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const scoped = Boolean(outletId);
+  const scope: OutletScope | null = scoped && outlet && loaded
+    ? { outlet, sections: loaded.sections, busy }
+    : null;
+
+  const scopeBar = canChoose && (
+    <div className="flex flex-col gap-3 rounded-xl border border-slate-300 bg-white p-4 shadow-2xs sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <label htmlFor="settings-outlet" className="text-xs font-black text-slate-900">Editing settings for</label>
+        <p className="mt-0.5 text-[11px] text-slate-500">
+          {scoped
+            ? 'Hardware & receipts, approvals & limits, tax and Cloud Sync frequency can be set apart for this outlet. Changes are sent to it alone.'
+            : 'The default every outlet runs on, unless a section has been set apart for it.'}
+        </p>
+      </div>
+      <select
+        id="settings-outlet"
+        value={outletId}
+        onChange={(event) => setOutletId(event.target.value)}
+        className="min-w-56 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800"
+      >
+        <option value="">All outlets (default)</option>
+        {props.outlets.filter((candidate) => candidate.active !== false).map((candidate) => (
+          <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
+        ))}
+      </select>
+    </div>
+  );
+
+  const bar = (
+    <>
+      {scopeBar}
+      {error && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-bold text-rose-800">
+          {error}
+        </div>
+      )}
+      {scoped && !loaded && !error && (
+        <p className="text-xs text-slate-500">Reading this outlet&apos;s settings&hellip;</p>
+      )}
+    </>
+  );
+
+  // Until the outlet's settings arrive there is nothing truthful to show in
+  // its forms: the default would look like the outlet's.
+  if (scoped && !scope) {
+    return <div className="space-y-6">{bar}</div>;
+  }
+
+  return (
+    <SettingsWorkspace
+      key={scope ? `${outletId}:${version}` : 'default'}
+      {...props}
+      generalSettings={scope && loaded ? loaded.effective : props.generalSettings}
+      onUpdateGeneralSettings={scope && loaded
+        ? (next) => void save(loaded.sections, next)
+        : props.onUpdateGeneralSettings}
+      outletScope={scope}
+      onSetSection={(section, custom) => {
+        if (!loaded) return;
+        // To custom: the values now shown — the default's — are its start.
+        void save({ ...loaded.sections, [section]: custom }, loaded.effective);
+      }}
+      scopeBar={bar}
+      initialTab={tab}
+      onTabChange={setTab}
+    />
   );
 };

@@ -112,7 +112,9 @@ public class ScheduledJobs {
     }
 
     /**
-     * Sends this shop's trading to the owner, on an interval.
+     * Cloud Sync, on an interval: a branch sends its trading and takes the
+     * owner's latest configuration; the owner brings in what the branches sent.
+     * Each step decides for itself whether it applies to this computer.
      *
      * <p>Without this the owner's view is only as current as somebody at each
      * counter remembering to press a button — which on a till is never. The
@@ -130,8 +132,6 @@ public class ScheduledJobs {
     @Scheduled(fixedDelayString = "${pos.consolidator.push-interval:PT15M}", initialDelay = 120_000)
     public synchronized void pushToHeadOffice() {
         if (!properties.backup().offsite().isConfigured()) return;
-        // The owner's own instance receives; it does not send to itself.
-        if (properties.deployment().isConsolidator()) return;
 
         Instant now = clock.instant();
         var interval = settings.cloudSyncInterval();
@@ -140,6 +140,58 @@ public class ScheduledJobs {
         // would turn the inexpensive schedule into a request every scheduler tick.
         lastCloudSyncAttempt = now;
 
+        runCloudSync();
+    }
+
+    /**
+     * Cloud Sync now, outside the interval — after a shift closes. Shares the
+     * lock and the clock with the timer, so the two never run together and the
+     * next timed run counts from this one.
+     */
+    public synchronized void syncNow(String reason) {
+        if (!properties.backup().offsite().isConfigured()) return;
+        log.info("Cloud Sync: running now — {}", reason);
+        lastCloudSyncAttempt = clock.instant();
+        runCloudSync();
+    }
+
+    /**
+     * Branch: take what head office just published, within the minute.
+     *
+     * <p>The full Cloud Sync runs on the owner's interval, often fifteen
+     * minutes or more. A permission the owner has just given a cashier should
+     * not wait that long, so the branch reads head office's few-byte stamp
+     * every minute and pulls only when it names something new.
+     */
+    @Scheduled(fixedDelayString = "${pos.sync.config-check-interval:PT1M}", initialDelay = 90_000)
+    public synchronized void takeNewConfiguration() {
+        if (!properties.backup().offsite().isConfigured() || properties.deployment().isConsolidator()) return;
+        try {
+            if (sync.getObject().configurationWaiting(systemActor())) take();
+        } catch (RuntimeException unreachable) {
+            log.debug("Cloud Sync: configuration check deferred — {}", unreachable.getMessage());
+        }
+    }
+
+    /**
+     * Head office: publish to the branches now, after the owner changed staff,
+     * roles, products or settings — without the rest of Cloud Sync.
+     */
+    public synchronized void publishNow(String reason) {
+        if (!properties.backup().offsite().isConfigured()) return;
+        log.info("Cloud Sync: publishing now — {}", reason);
+        republishChangedBranches();
+    }
+
+    private void runCloudSync() {
+        // The cloud console receives; it has no trading of its own to send.
+        if (!properties.deployment().isConsolidator()) send();
+        take();
+        bringInBranches();
+        republishChangedBranches();
+    }
+
+    private void send() {
         try {
             var sent = sync.getObject().push(systemActor(), "scheduled");
             if (sent.rows() > 0) {
@@ -150,6 +202,36 @@ public class ScheduledJobs {
             // state half the time, and an error a day trains people to ignore
             // the log.
             log.warn("Cloud Sync: upload deferred — {}", unreachable.getMessage());
+        }
+    }
+
+    /** A branch takes what the owner published without anybody pressing Get configuration. */
+    private void take() {
+        try {
+            sync.getObject().pullConfigurationIfChanged(systemActor()).ifPresent(applied ->
+                    log.info("Cloud Sync: {}", applied.message()));
+        } catch (RuntimeException unreachable) {
+            log.warn("Cloud Sync: configuration not taken — {}", unreachable.getMessage());
+        }
+    }
+
+    /** A price changed at head office reaches each branch without anybody pressing Publish. */
+    private void republishChangedBranches() {
+        try {
+            sync.getObject().publishChanged(systemActor()).forEach(published ->
+                    log.info("Cloud Sync: {}", published.message()));
+        } catch (RuntimeException unreachable) {
+            log.warn("Cloud Sync: branches not republished — {}", unreachable.getMessage());
+        }
+    }
+
+    /** The owner's reports follow the branches without anybody pressing Update from the shops. */
+    private void bringInBranches() {
+        try {
+            var received = sync.getObject().ingestIfHeadOffice(systemActor());
+            if (received.rows() > 0) log.info("Cloud Sync: {}", received.message());
+        } catch (RuntimeException unreachable) {
+            log.warn("Cloud Sync: branch trading not brought in — {}", unreachable.getMessage());
         }
     }
 

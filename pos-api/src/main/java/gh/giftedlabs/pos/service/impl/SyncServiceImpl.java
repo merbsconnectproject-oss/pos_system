@@ -50,10 +50,15 @@ public class SyncServiceImpl implements SyncService {
     private final ConfigurationChannel configuration;
     private final AuditService audit;
     private final Clock clock;
+    private final gh.giftedlabs.pos.service.DeploymentRoleService roles;
+    private final BranchProducts branchProducts;
 
     public SyncServiceImpl(NamedParameterJdbcTemplate jdbc, OffsiteStore store,
                            PosProperties properties, ObjectMapper json,
-                           ConfigurationChannel configuration, AuditService audit, Clock clock) {
+                           ConfigurationChannel configuration, AuditService audit, Clock clock,
+                           gh.giftedlabs.pos.service.DeploymentRoleService roles,
+                           BranchProducts branchProducts) {
+        this.branchProducts = branchProducts;
         this.jdbc = jdbc;
         this.store = store;
         this.properties = properties;
@@ -61,6 +66,7 @@ public class SyncServiceImpl implements SyncService {
         this.configuration = configuration;
         this.audit = audit;
         this.clock = clock;
+        this.roles = roles;
     }
 
     // --- channel 1, delegated ----------------------------------------------
@@ -75,6 +81,17 @@ public class SyncServiceImpl implements SyncService {
     public gh.giftedlabs.pos.dto.SyncView.Configuration pullConfiguration(
             PosPrincipal actor, String clientIp) {
         return configuration.pull(actor, clientIp);
+    }
+
+    @Override
+    public java.util.Optional<gh.giftedlabs.pos.dto.SyncView.Configuration> pullConfigurationIfChanged(
+            PosPrincipal actor) {
+        return configuration.pullIfChanged(actor);
+    }
+
+    @Override
+    public boolean configurationWaiting(PosPrincipal actor) {
+        return configuration.newPublicationWaiting(actor);
     }
 
     @Override
@@ -102,6 +119,16 @@ public class SyncServiceImpl implements SyncService {
         ObjectNode tables = batch.putObject("tables");
         Map<String, Integer> counts = new LinkedHashMap<>();
         int total = 0;
+
+        // A branch's own product changes (V43). Head office's own edits are
+        // already where they need to be, and go down by publishing.
+        List<JsonNode> products = roles.isBranch() ? branchProducts.unsent() : List.of();
+        if (!products.isEmpty()) {
+            var array = batch.putArray("products");
+            products.forEach(array::add);
+            counts.put("product", products.size());
+            total += products.size();
+        }
 
         for (SyncTables.Spec spec : SyncTables.UP) {
             List<String> rows = jdbc.getJdbcTemplate().queryForList(
@@ -157,6 +184,8 @@ public class SyncServiceImpl implements SyncService {
                     java.sql.Timestamp.from(now));
         }
 
+        branchProducts.markSent(products);
+
         recordBatch(key, outletCode, sequence, "PUSHED", total, body.length);
         audit.record(actor.userId(), "SYNC_PUSHED", "sync_batch", null, null,
                 Map.of("key", key, "rows", total, "sequence", sequence),
@@ -177,8 +206,11 @@ public class SyncServiceImpl implements SyncService {
                     "No bucket is configured, so there is nothing to read.");
         }
 
+        // Its own uploads too. The owner's computer is usually a till as well,
+        // and reading back what it sent an interval ago could only replace a
+        // stock level or a customer with an older copy of itself.
         Set<String> alreadyIn = new HashSet<>(jdbc.getJdbcTemplate().queryForList(
-                "select object_key from sync_batch where direction = 'INGESTED'", String.class));
+                "select object_key from sync_batch", String.class));
 
         List<String> waiting = store.list("data/", offsite).stream()
                 .filter(key -> key.endsWith(".json"))
@@ -190,6 +222,10 @@ public class SyncServiceImpl implements SyncService {
                     "Nothing new to bring in.");
         }
 
+        // Read by V41's plan trigger, for this transaction only: rows arriving
+        // here were sent by their branch and must not be queued to send again.
+        jdbc.getJdbcTemplate().execute("set local pos.ingesting = 'on'");
+
         Map<String, Integer> counts = new LinkedHashMap<>();
         List<String> applied = new ArrayList<>();
         int total = 0;
@@ -200,7 +236,13 @@ public class SyncServiceImpl implements SyncService {
 
             JsonNode batch = readTree(new String(body.get(), StandardCharsets.UTF_8));
             JsonNode tables = batch.path("tables");
+            String from = batch.path("outlet").asText("");
             int rows = 0;
+
+            // Products first: the batch's sales may be of one made at the branch.
+            List<JsonNode> products = new ArrayList<>();
+            batch.path("products").forEach(products::add);
+            for (JsonNode product : products) rows += branchProducts.apply(product, from);
 
             // In declared order, which is dependency order. A batch applied any
             // other way meets a foreign key that does not exist yet.
@@ -209,6 +251,7 @@ public class SyncServiceImpl implements SyncService {
                 if (array == null || !array.isArray()) continue;
                 for (JsonNode row : array) rows += apply(spec, row);
             }
+            branchProducts.linkSuppliers(products);
 
             recordBatch(key, batch.path("outlet").asText(""), batch.path("sequence").asLong(0),
                     "INGESTED", rows, body.get().length);
@@ -234,6 +277,12 @@ public class SyncServiceImpl implements SyncService {
      * "last one wins" cannot lose somebody else's edit.
      */
     private int apply(SyncTables.Spec spec, JsonNode row) {
+        // A row that arrives was sent by the branch that owns it. Unstamped, the
+        // owner's own push would send every branch's rows up again under the
+        // owner's code, and read them back, for ever.
+        if (row instanceof com.fasterxml.jackson.databind.node.ObjectNode object && object.has("synced_at")) {
+            object.put("synced_at", clock.instant().toString());
+        }
         String sql = spec.upsert()
                 ? """
                   insert into %1$s select (json_populate_record(null::%1$s, cast(:row as json))).*
@@ -253,11 +302,19 @@ public class SyncServiceImpl implements SyncService {
         // actually skip only that row.
         jdbc.getJdbcTemplate().execute("savepoint sync_row");
         try {
+            if ("terminal".equals(spec.table())) makeRoomForBranchTill(row);
             int applied = jdbc.update(sql, new MapSqlParameterSource("row", row.toString()));
             jdbc.getJdbcTemplate().execute("release savepoint sync_row");
             return applied;
         } catch (RuntimeException refused) {
             jdbc.getJdbcTemplate().execute("rollback to savepoint sync_row");
+
+            // An audit entry is evidence: kept, with what this computer cannot
+            // name left blank, rather than lost. A branch's setup account and
+            // the placeholder outlet it signed in at exist only at the branch.
+            if ("audit_log".equals(spec.table()) && forgetUnknownReferences(row)) {
+                return apply(spec, row);
+            }
 
             // Logged with its table so somebody can see what did not arrive,
             // rather than the owner's view quietly being short by one sale.
@@ -267,6 +324,54 @@ public class SyncServiceImpl implements SyncService {
     }
 
     /** Every column but the conflict key, set from the incoming row. */
+    /** @return whether anything was cleared, so a retry can change the outcome */
+    private boolean forgetUnknownReferences(JsonNode row) {
+        if (!(row instanceof com.fasterxml.jackson.databind.node.ObjectNode entry)) return false;
+        boolean cleared = false;
+        for (String[] reference : new String[][] {
+                {"actor_id", "app_user"}, {"outlet_id", "outlet"}, {"terminal_id", "terminal"}}) {
+            String value = entry.path(reference[0]).asText("");
+            if (value.isBlank() || "null".equals(value)) continue;
+            Boolean known = jdbc.getJdbcTemplate().queryForObject(
+                    "select exists (select 1 from %s where id = cast(? as uuid))".formatted(reference[1]),
+                    Boolean.class, value);
+            if (!Boolean.TRUE.equals(known)) {
+                entry.putNull(reference[0]);
+                cleared = true;
+            }
+        }
+        return cleared;
+    }
+
+    /**
+     * Head office creates a till "01" with every outlet it creates; the branch
+     * computer creates its own, under a different id and usually the same code.
+     * The code is unique per outlet, so the branch's till could not land, and
+     * every shift and sale that names it was refused after it.
+     *
+     * <p>The branch's till is the one that trades. Head office's is moved aside
+     * to a parked code and deactivated, never deleted — but only while nothing
+     * has been rung up on it. One that has traded keeps its code, and the
+     * branch's till is refused and logged rather than two tills' receipts being
+     * confused.
+     */
+    private void makeRoomForBranchTill(JsonNode row) {
+        String id = row.path("id").asText("");
+        String outletId = row.path("outlet_id").asText("");
+        String code = row.path("code").asText("");
+        if (id.isBlank() || outletId.isBlank() || code.isBlank()) return;
+
+        String parked = "Z" + id.replace("-", "").substring(0, 5).toUpperCase(Locale.ROOT);
+        int moved = jdbc.getJdbcTemplate().update("""
+                update terminal set code = ?, is_active = false,
+                                    name = name || ' (replaced by the branch''s own till)'
+                where outlet_id = cast(? as uuid) and upper(code) = upper(?) and id <> cast(? as uuid)
+                  and not exists (select 1 from shift where shift.terminal_id = terminal.id)
+                  and not exists (select 1 from sale where sale.terminal_id = terminal.id)
+                """, parked, outletId, code, id);
+        if (moved > 0) log.info("Sync: parked head office's unused till {} at outlet {} as {}", code, outletId, parked);
+    }
+
     private String updateAssignments(SyncTables.Spec spec) {
         Set<String> keys = Arrays.stream(spec.conflict().split(","))
                 .map(String::trim).collect(java.util.stream.Collectors.toSet());
@@ -287,6 +392,16 @@ public class SyncServiceImpl implements SyncService {
                 : assignments;
     }
 
+    @Override
+    @Transactional // ingest's own annotation is bypassed by this self-call, and it needs one
+    public SyncView.Transfer ingestIfHeadOffice(PosPrincipal actor) {
+        if (!properties.deployment().isConsolidator() && !configuration.publishesHere()) {
+            return new SyncView.Transfer(properties.backup().offsite().isConfigured(), 0, 0, Map.of(),
+                    List.of(), "This computer is a branch; it does not take in other branches' trading.");
+        }
+        return ingest(actor, null);
+    }
+
     // --- status -------------------------------------------------------------
 
     @Override
@@ -297,6 +412,14 @@ public class SyncServiceImpl implements SyncService {
 
         Map<String, Long> pending = new LinkedHashMap<>();
         long total = 0;
+        if (roles.isBranch()) {
+            Long products = jdbc.getJdbcTemplate().queryForObject(
+                    "select count(*) from product where synced_at is null", Long.class);
+            if (products != null && products > 0) {
+                pending.put("product", products);
+                total += products;
+            }
+        }
         for (SyncTables.Spec spec : SyncTables.UP) {
             if (spec.stampBy() == null) continue;
             Long count = jdbc.getJdbcTemplate().queryForObject(
@@ -315,18 +438,81 @@ public class SyncServiceImpl implements SyncService {
 
         String summary;
         if (!offsite.isConfigured()) {
-            summary = "No cloud storage bucket is configured. Cloud Sync is off.";
+            summary = "Cloud Sync is off: no cloud storage has been set up on this computer.";
         } else if (total == 0) {
-            summary = "Everything here has reached Cloud Sync.";
+            summary = "All sales and activity from this computer have been sent.";
         } else {
             // Deliberately not an alarm. The till does not need the network to
             // trade; this only says how far behind the owner's view is.
-            summary = "%d row(s) are waiting to be sent.".formatted(total);
+            summary = "%d %s waiting to be sent. %s will go at the next sync.".formatted(total,
+                    total == 1 ? "change is" : "changes are", total == 1 ? "It" : "They");
         }
 
+        Map<String, Object> pulled = lastConfigPull();
         return new SyncView.Status(offsite.isConfigured(), outletCode,
                 properties.deployment().mode().name(), total, pending,
-                lastPushed, lastSequence, configuration.lastPulledAt(), summary);
+                lastPushed, lastSequence, (Instant) pulled.get("at"), summary,
+                roles.role().name(), (Instant) pulled.get("publishedAt"));
+    }
+
+    /**
+     * From the audit trail rather than memory, so a restart does not make a
+     * branch look as if it had never received its configuration.
+     */
+    private Map<String, Object> lastConfigPull() {
+        List<Map<String, Object>> rows = jdbc.getJdbcTemplate().queryForList("""
+                select created_at, after_json ->> 'publishedAt' as published_at from audit_log
+                where action = 'CONFIG_PULLED' order by created_at desc limit 1
+                """);
+        Map<String, Object> pulled = new HashMap<>();
+        if (rows.isEmpty()) return pulled;
+        if (rows.getFirst().get("created_at") instanceof java.sql.Timestamp at) pulled.put("at", at.toInstant());
+        pulled.put("publishedAt", parseInstant(rows.getFirst().get("published_at")));
+        return pulled;
+    }
+
+    private static Instant parseInstant(Object value) {
+        if (value == null) return null;
+        try {
+            return Instant.parse(value.toString());
+        } catch (java.time.format.DateTimeParseException unreadable) {
+            return null;
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<SyncView.Branch> branches() {
+        // A branch is an outlet head office has published to or heard from.
+        // The owner's own outlet is neither, and stays off the list.
+        return jdbc.getJdbcTemplate().query("""
+                select o.id, o.code, o.name,
+                       (select max(a.created_at) from audit_log a
+                         where a.action = 'CONFIG_PUBLISHED' and a.entity_id = o.id) as published_at,
+                       (select a.after_json ->> 'publishedAt' from audit_log a
+                         where a.action = 'CONFIG_PULLED' and a.outlet_id = o.id
+                         order by a.created_at desc limit 1) as applied,
+                       (select max(b.recorded_at) from sync_batch b
+                         where b.direction = 'INGESTED' and upper(b.outlet_code) = upper(o.code)) as received_at
+                from outlet o
+                where o.is_active
+                  and (exists (select 1 from audit_log a where a.action = 'CONFIG_PUBLISHED' and a.entity_id = o.id)
+                       or exists (select 1 from sync_batch b where b.direction = 'INGESTED'
+                                  and upper(b.outlet_code) = upper(o.code)))
+                order by o.name
+                """, (rows, index) -> new SyncView.Branch(
+                rows.getObject("id", UUID.class), rows.getString("code"), rows.getString("name"),
+                instant(rows.getTimestamp("published_at")), parseInstant(rows.getString("applied")),
+                instant(rows.getTimestamp("received_at"))));
+    }
+
+    private static Instant instant(java.sql.Timestamp at) {
+        return at == null ? null : at.toInstant();
+    }
+
+    @Override
+    public List<SyncView.Configuration> publishChanged(PosPrincipal actor) {
+        return configuration.publishChanged(actor);
     }
 
     // --- internals ----------------------------------------------------------

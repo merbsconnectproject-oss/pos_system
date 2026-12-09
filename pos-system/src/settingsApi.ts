@@ -33,6 +33,9 @@ export interface SettingsWire {
   receiptFooterPolicy: string | null;
   receiptPrinterWidth: '80mm' | '58mm';
   autoPrintReceipt: boolean;
+  receiptPrintMinimumPesewas: number;
+  receiptsLocalOverride?: boolean;
+  receiptsFromHeadOffice?: boolean;
   showCashierOnReceipt: boolean;
   accentColor: string;
   fontFamily: GeneralSettings['fontFamily'];
@@ -88,6 +91,9 @@ export const toGeneralSettings = (wire: SettingsWire): GeneralSettings => ({
   receiptHeaderMessage: wire.receiptHeaderMessage ?? '',
   receiptFooterPolicy: wire.receiptFooterPolicy ?? '',
   autoPrintReceipt: wire.autoPrintReceipt,
+  receiptPrintMinimum: toMajor(wire.receiptPrintMinimumPesewas),
+  receiptsLocalOverride: wire.receiptsLocalOverride ?? false,
+  receiptsFromHeadOffice: wire.receiptsFromHeadOffice ?? false,
   showCashierOnReceipt: wire.showCashierOnReceipt,
   accentColor: wire.accentColor,
   fontFamily: wire.fontFamily,
@@ -113,6 +119,8 @@ const toWire = (settings: GeneralSettings) => ({
   receiptFooterPolicy: settings.receiptFooterPolicy || null,
   receiptPrinterWidth: settings.receiptPrinterWidth,
   autoPrintReceipt: settings.autoPrintReceipt,
+  receiptPrintMinimumPesewas: toPesewas(settings.receiptPrintMinimum),
+  receiptsLocalOverride: settings.receiptsLocalOverride,
   showCashierOnReceipt: settings.showCashierOnReceipt,
   accentColor: settings.accentColor,
   fontFamily: settings.fontFamily,
@@ -129,8 +137,85 @@ const toWire = (settings: GeneralSettings) => ({
   enforceBlindShiftCount: settings.enforceBlindShiftCount,
 });
 
+/** Which of the four sections one outlet keeps for itself (head office). */
+export interface OutletSections {
+  receipts: boolean;
+  approvals: boolean;
+  tax: boolean;
+  sync: boolean;
+}
+
+interface OutletSettingsWire {
+  outletId: string;
+  receiptsCustom: boolean;
+  approvalsCustom: boolean;
+  taxCustom: boolean;
+  syncCustom: boolean;
+  effective: SettingsWire;
+}
+
+export interface OutletSettings {
+  outletId: string;
+  sections: OutletSections;
+  /** What the outlet runs on; a section that is not its own shows the default. */
+  effective: GeneralSettings;
+}
+
+const toOutletSettings = (wire: OutletSettingsWire): OutletSettings => ({
+  outletId: wire.outletId,
+  sections: {
+    receipts: wire.receiptsCustom,
+    approvals: wire.approvalsCustom,
+    tax: wire.taxCustom,
+    sync: wire.syncCustom,
+  },
+  effective: toGeneralSettings(wire.effective),
+});
+
+/** A section that is not the outlet's own is sent as null: back to the default. */
+const toOutletWire = (sections: OutletSections, values: GeneralSettings) => ({
+  receipts: sections.receipts ? {
+    receiptPrinterWidth: values.receiptPrinterWidth,
+    autoPrintReceipt: values.autoPrintReceipt,
+    receiptPrintMinimumPesewas: toPesewas(values.receiptPrintMinimum),
+    showCashierOnReceipt: values.showCashierOnReceipt,
+    receiptHeaderMessage: values.receiptHeaderMessage || null,
+    receiptFooterPolicy: values.receiptFooterPolicy || null,
+  } : null,
+  approvals: sections.approvals ? {
+    idleLockMinutes: values.thresholds.idleLockMinutes,
+    adjustmentApprovalPesewas: toPesewas(values.thresholds.adjustmentApprovalValue),
+    cashVariancePesewas: toPesewas(values.thresholds.cashVarianceExplain),
+    enforceFloorPriceApproval: values.enforceFloorPricePin,
+    enforceVoidApproval: values.enforceVoidPin,
+    enforceBlindShiftCount: values.enforceBlindShiftCount,
+  } : null,
+  tax: sections.tax ? { taxEnabled: values.taxEnabled, taxRatePercent: values.taxRatePercent } : null,
+  sync: sections.sync ? { cloudSyncIntervalMinutes: values.cloudSyncIntervalMinutes } : null,
+});
+
 export const settingsApi = {
-  load: () => request<SettingsWire>('/api/settings').then(toGeneralSettings),
+  /**
+   * The business default, or with an outlet what that outlet runs on: the
+   * default with its own sections laid over it.
+   */
+  load: (outletId?: string) =>
+    request<SettingsWire>(outletId ? `/api/settings?outletId=${encodeURIComponent(outletId)}` : '/api/settings')
+      .then(toGeneralSettings),
+
+  /** Head office: one outlet's own sections, for editing. */
+  loadOutlet: (outletId: string) =>
+    request<OutletSettingsWire>(`/api/settings/outlets/${encodeURIComponent(outletId)}`).then(toOutletSettings),
+
+  /**
+   * Head office: save which sections an outlet keeps for itself, with their
+   * values. Published to that outlet alone within seconds.
+   */
+  saveOutlet: (outletId: string, sections: OutletSections, values: GeneralSettings) =>
+    request<OutletSettingsWire>(`/api/settings/outlets/${encodeURIComponent(outletId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(toOutletWire(sections, values)),
+    }).then(toOutletSettings),
 
   save: (settings: GeneralSettings) =>
     request<SettingsWire>('/api/settings', {
@@ -159,6 +244,29 @@ export const settingsApi = {
     });
     if (!response.ok) throw new Error(await errorMessage(response, 'The logo could not be saved.'));
     return toGeneralSettings(await response.json());
+  },
+
+  /** FR-OUT-02: one outlet's own receipt logo, in place of the business's. */
+  uploadOutletLogo: async (outletId: string, file: File) => {
+    const body = new FormData();
+    body.append('file', file);
+    const response = await fetch(`/api/settings/outlets/${encodeURIComponent(outletId)}/logo`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: await csrfHeader(),
+      body,
+    });
+    if (!response.ok) throw new Error(await errorMessage(response, 'The logo could not be saved.'));
+  },
+
+  /** FR-OUT-02: the outlet goes back to printing the business logo. */
+  removeOutletLogo: async (outletId: string) => {
+    const response = await fetch(`/api/settings/outlets/${encodeURIComponent(outletId)}/logo`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: await csrfHeader(),
+    });
+    if (!response.ok) throw new Error(await errorMessage(response, 'The logo could not be removed.'));
   },
 
   /** FR-SET-01: back to no logo on the receipt. */

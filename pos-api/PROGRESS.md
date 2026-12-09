@@ -1,9 +1,46 @@
 # Progress
 
-**Updated** 2026-10-31 · **Tests** 603 backend (isolated verification; 3 live R2 checks skipped) + 125 frontend (last verified 2026-10-02) · **DB** migrations V1–V34 validated
+**Updated** 2026-12-09 · **Release** 0.1.10 · **Tests** 706 backend (3 live R2 checks skipped) + 174 frontend · **DB** migrations V1–V48
 
 Updated after every completed feature. Detail lives in
 `../pos-system/docs/CHECKLIST.md` (258 items, dual checkbox).
+
+## Completion and go-live — 2026-12-09
+
+**Software ~94% · go-live ~90% · overall ~94%.** The client PC is installed and
+trading; only the two-week support period remains (the dev PC is test data only). Barcode scanners are out of scope
+for now: cashiers find products by name or code, and the scanner checks (NFR-1 scan
+render, the scanner half of NFR-12) wait for the hardware. Everything else in the
+counter hardware is installed. The go-live plan per outlet is in `../GO-LIVE.md`;
+the handover notes are in `../HANDOVER.md`.
+
+Built since 3 Dec (0.1.8 → 0.1.10):
+
+- **Per-outlet settings** — business default plus per-outlet overrides for receipts and
+  hardware, approvals and limits, tax and Cloud Sync frequency; a branch may override
+  its receipts locally. `outlet_settings` (V45). The server's idle lock now reads the
+  outlet's value too.
+- **Receipt paper** — a print minimum (V44) and two buttons at checkout, *Complete &
+  Print* / *Complete, No Print*; Enter does the highlighted one. Closes FR-RCPT-07.
+- **Customer rate on the receipt** — `sale.customer_saving` (V46), printed as "You
+  saved" under the total; the screen shows the rate under Subtotal.
+- **"Print cashier name" honoured** on sale receipts, credit notes and the preview.
+- **Supplier balances** — `supplier_payment` (V47): record and void payments; owed =
+  confirmed receipts − payments; synced and exported.
+- **Goods receipt reversal from the screen** — closes FR-SUP-06's frontend half.
+- **Real test print** in Hardware & Receipts — closes the test-print half of FR-RCPT-08 / FR-SET-05.
+- **Per-outlet receipt logo** (V48), synced to the branch — closes FR-OUT-02.
+- **Sync health banner** — replaces the "offline mode" banner: no internet says keep
+  selling; unconfigured or stale Cloud Sync says head office is out of date. FR-SYNC-04.
+- **Business Reports** grouped into Sales / Stock / Cash / Control.
+- **Screen tests** — `@testing-library/react` + jsdom; checkout and supplier payments
+  are now exercised as rendered screens.
+
+Still open: the app-wide audits (44 px targets, contrast, date format, browsers),
+NFR-3 timing, the printer-off retry acceptance, TLS if counters reach the server over a
+network, and CI for `pos-api` (no git remote).
+
+---
 
 ## Windows setup temporary paths — NFR-13 — 2026-10-31
 
@@ -1237,3 +1274,236 @@ Three smaller things came with it.
 `tills.test.ts` pins all of it, including the negative: reintroducing
 `tills[0]` on purpose fails the suite with the exact diagnosis. Frontend tests
 112 → 124; `TerminalControllerTest` 7 → 9.
+
+## A branch that sets itself up, whole — 2026-12-03
+
+Found by enrolling a real outlet (RTS) on a Linux test counter with
+`scripts/test-outlet-enrollment.sh`, which rehearses the Windows installer's
+outlet mode against a throwaway database.
+
+### Every first pull failed with a 500
+
+The bootstrap account's sign-in is audited against the outlet the first run
+invented. `adoptHeadOfficeId` then deleted that outlet, and `audit_log` — which
+refuses every UPDATE (BR-15) — still pointed at it. An audited placeholder is now
+kept, parked and inactive. Test: *a first pull survives the setup account's
+sign-in being audited*.
+
+### The catalogue arrived as names and prices
+
+The payload carried barcodes, brand, category and selling units; `applyCatalogue`
+wrote none of them. It never carried cost, reorder level or opening stock at all,
+so the branch had nothing to sell from and no margin to show (FR-PRICE-08 works
+from cost). Now applied: brand and category (by name), image, selling units with
+their own prices (FR-UOM-04), barcodes with the unit each scans as (FR-PROD-04),
+the branch's retail/trade/floor override, and stock.
+
+Stock follows BR-2. Head office's ledger for the branch travels with its ids only
+while head office has never ingested a batch from that branch, and is taken only
+by a product with no movements at the counter — so it is never counted twice,
+and pushing it back is a no-op. Cost and reorder level always travel. A branch
+price a manager changed (`updated_by` set) is not overwritten by later pulls.
+`OutletConfig` records now ignore unknown fields, so a counter one release
+behind can still read a newer owner's payload.
+
+### Nobody had to press Get configuration — but somebody did
+
+The scheduler only pushed. It now also pulls on the same Cloud Sync interval,
+only when the published `publishedAt` differs from the last applied one, and
+never on a computer that has published (it would undo its own unpublished
+edits) or on the consolidator.
+
+### Two push faults found on the way
+
+`product_outlet_price` was selected as unsent but never stamped, so every branch
+price went up on every push. And nothing cleared `synced_at` on a stamped row
+that changed — `StockLevel` does not map it — so after its first push a branch's
+stock never reached the owner again. V40 clears the stamp on any update to
+`stock_level` or `product_outlet_price` that does not set it itself.
+
+Tests: `SyncChannelTest` (+6). Full suite 642/642.
+
+### Edits after the first push, and the owner's computer echoing — same day
+
+V41 extends V40's re-send rule to `expense`, `customer`, `supplier` and
+`installment_plan`; a change to a schedule or plan item marks its plan unsent,
+since items travel with it. Before this a voided expense stayed live on the
+owner's screen while the audit entry saying it was voided arrived.
+
+The owner's computer is usually a till too, and it echoed: rows it brought in
+from branches landed unsent, so its own push sent them up again under its code,
+and its ingest read its own batches back — replacing newer stock levels with
+older copies. Ingest now skips every batch this computer already knows (pushed
+or ingested), stamps each row it brings in as sent, and sets `pos.ingesting` so
+V41's plan trigger does not re-queue a branch's plan.
+
+The scheduler now runs all three steps on the Cloud Sync interval: a branch
+sends and takes the latest publication; the computer that publishes (or the
+consolidator) brings in what branches sent. "Get configuration" is refused on
+the publishing computer — it would undo every edit made since the last publish.
+
+Tests: `SyncChannelTest` (+6, including one confirmed to fail without the
+transaction on the scheduled ingest). Full suite 648/648.
+
+### Head office and branches, made explicit — same day
+
+**Role.** A computer that has taken a configuration and never published one is
+a branch; anything else is head office (`DeploymentRoleService`, read from the
+audit trail, so nothing extra is set at install). `GET /api/sync/role` answers
+any signed-in user, so the screens can hide what a branch cannot change.
+
+**Branch guard.** `@HeadOfficeOnly` endpoints answer 409 on a branch: adding,
+editing, importing or retiring products; catalogue lists; staff accounts and
+their permissions; stores; publishing; setup files. A branch's own product
+price stays its own. `PUT /api/settings` on a branch refuses a change to a
+head-office field (business name, tax, currency, rounding, thresholds, sync
+interval) and still saves the till's own (receipt paper and the like).
+`HeadOfficeOnlyTest` fails if a new mutating endpoint on those controllers is
+added unmarked. Before this a product created at a branch had sales head office
+could not place, and an edit there was reverted by the next pull.
+
+**Automatic both ways.** Head office republishes a branch whose configuration
+fingerprint changed, on the Cloud Sync timer — nobody presses Publish. Issuing
+a setup file publishes the outlet first if it never was. Closing a shift (by
+hand, or at the 23:00 boundary) runs Cloud Sync after the commit, on its own
+thread, so the day's sales reach the owner that night; the close never waits
+on the network.
+
+**Fixes found on the way.**
+- A branch's tills now go up first (`terminal` in `SyncTables.UP`, V42). Head
+  office had never heard of them and refused every shift, and with it every
+  sale. A head-office till with the same code and no trading is parked.
+- A password or PIN chosen at a branch survives the pull; head office's wins
+  only if changed there more recently (`app_user.local_credentials_at`, V42).
+- An audit entry naming a user or till head office does not know is kept with
+  that reference blanked, rather than refusing the batch.
+- Cash rounding now travels with the business settings.
+- V40–V42 triggers are AFTER UPDATE. As BEFORE triggers they made Hibernate's
+  full-row update take a key-strength row lock, and the audit entry written on
+  its own connection deadlocked against the sale — the test suite hung on it.
+  Regression test: `auditIsNotBlockedByATillUpdate`.
+
+**Screens.** Cloud Sync speaks in plain terms and by role: a branch sees Send
+now and Check for new settings, and the interval as "set by head office"; head
+office sees a Branches table (settings up to date or waiting, sales last
+received, Send now per branch) and Check for branch sales now. On a branch the
+product add/import/edit controls and the Stores and User Accounts tabs are
+hidden, and the general tab says those settings come from head office.
+
+**Not done.** A head-office computer that has only ever pulled (never
+published) reads as a branch — publish once from it to settle it. (The role
+matrix and branch products were then done in the next entry.)
+
+Tests: `SyncChannelTest` (+9), `SettingsControllerTest` (+4 on a branch),
+`HeadOfficeOnlyTest` (new), `ShiftAutoCloseTest` (+1), `OutletEnrollmentTest`
+(refusal replaced by auto-publish).
+
+### Roles go down, branch products go up — same day
+
+The owner wants to delegate from head office — "cashiers may add products" —
+and have it take effect at every shop without visiting them.
+
+**Role permissions travel down.** The publication carries the whole role
+matrix (`OutletConfig.rolePermissions`, every role named, so a revoke arrives
+too); a branch adopts it on pull and its sign-ins run on it from the next
+request (`RolePermissionService.adopt`, cache reloaded after commit). Changing
+the matrix is now head-office-only, like staff and stores; a change re-publishes
+every branch on the next interval through the fingerprint. Per-person grants
+already travelled with each staff record.
+
+**Products follow permissions, wherever they are changed.** `@HeadOfficeOnly`
+is off adding, editing, importing and retiring products and off adding a brand
+or category; renaming or retiring a shared list stays head office's, since
+lists are matched by name. A branch's product changes go up with its trading
+(V43, `BranchProducts`):
+- the product with its selling units, barcodes and brand/category *names*
+  (ids differ between computers);
+- head office keeps the newer copy by `updated_at`, in either direction — a
+  pull no longer overwrites an unsent branch edit that is newer than head
+  office's, and an ingest ignores a branch copy older than head office's;
+- a SKU already used by another product at head office is kept with the
+  branch code appended; a barcode already on another product stays there, and
+  both are logged;
+- the sending branch is assigned the product, so it comes back in the next
+  publication; head office assigns it to other branches as usual;
+- applied before the batch's trading, so a sale of a branch-made product lands.
+V43 marks products pulled before this release as sent, so they do not all go
+back up on the first push; a branch's own (LOCAL) products are left to go up.
+
+**Not done.** Price history rows for a branch edit stay at the branch (the
+audit entry goes up). Last-writer-wins trusts each computer's clock.
+
+Tests: `SyncChannelTest` (+6), `HeadOfficeOnlyTest` (rewritten for the new
+split), `SettingsControllerTest` (role change refused on a branch).
+
+### Head office recovery kit — same day
+
+Off-site backups are encrypted with a key that exists only on the owner's
+computer, so losing that computer meant losing the ability to read every
+backup. The owner can now download a recovery kit (Settings → Backup):
+the backup key, the sync key, the cloud keys and which outlet this computer
+is, sealed with a passphrase they choose (PBKDF2-HMAC-SHA256 600k → AES-256-GCM,
+header authenticated; `recovery.RecoveryKit`). Head office only; asks for the
+person's own password again; audited as `RECOVERY_KIT_ISSUED` with no key in
+the entry.
+
+On a new computer, after a normal install:
+- Windows: Start menu → "Recover head office from a recovery kit"
+  (`recover-head-office.ps1`).
+- Linux: `sudo radiance-pos-recover KIT` (`packaging/linux/radiance-pos-recover`).
+Both call `RecoverHeadOffice` inside the installed jar (PropertiesLauncher, no
+Spring, passphrase from `RADIANCE_KIT_PASSPHRASE`), which opens the kit and
+downloads head office's newest backup — newest that head office's key can
+open, because every computer backs up to the same bucket under the same names
+— then take a safety dump, `pg_restore --clean --if-exists --no-owner
+--no-privileges --single-transaction`, write head office's keys into the
+configuration (and, on Windows, the secret files `Configure or repair` reuses),
+and restart.
+
+Checked end to end: the tool against an S3 server (it passed over a newer
+branch backup and restored head office's), and a restore from a database owned
+by `giftedlabs` into one owned by `radiance_pos`, after which the application
+started with all 43 migrations validated. The end-to-end S3 run caught a bug the
+unit test's map hid: the S3 client will not download over an existing file.
+
+Not tried on Windows yet: the PowerShell script parses in the installer build;
+run it once on a spare Windows PC before relying on it.
+
+Tests: `RecoveryKitTest` (9), `RecoveryKitServiceTest` (4), `BackupControllerTest` (+1).
+
+### Nothing at an outlet needs a remote session — same day
+
+The owner configures at head office; branches take it and their staff act on
+it; everything a branch does still syncs up. What was still slow or manual:
+
+- **A grant took two sync intervals to reach the till.** Head office now
+  publishes within seconds of a successful change to staff, roles, stores,
+  settings, products or lists (`PublishOnAdminChange`, debounced, so a bulk edit
+  is one publication). Each publication writes `config/{CODE}.stamp` after the
+  configuration; a branch reads that stamp every minute
+  (`ScheduledJobs.takeNewConfiguration`) and pulls only when it names something
+  new. Older head offices write no stamp, and their branches fall back to the
+  regular interval.
+- **The till showed the old buttons until somebody signed out.** The screen
+  re-reads the session every minute and on focus, and swaps in the new
+  permissions when they changed. Those polls, and the shift poll, send
+  `X-POS-Background: 1`, which the session guard does not count as activity, so
+  they cannot keep an idle counter from locking.
+
+**Owner recovery is part of setup.** Windows setup has a third choice, "Replace
+the owner's computer, from a recovery kit": pick the kit, type the passphrase,
+Open kit shows which business and branch it is, Install restores head office's
+newest backup into the fresh database and starts the app on it. No throwaway
+owner and no second step. Linux `radiance-pos-setup` asks the same question and
+hands over to `radiance-pos-recover`. The Start-menu tool stays, for a computer
+that was already set up some other way.
+
+Fixed on the way: Windows PowerShell 5.1 turns a redirected stderr line into a
+terminating error under `ErrorActionPreference = Stop`, so the recovery tool's
+own refusals (wrong passphrase) would have surfaced as a raw PowerShell error.
+Both scripts now call it under `Continue` and decide by exit code, as
+`onboard.ps1` already does elsewhere. Checked with the kit functions run under
+pwsh against the packaged jar and runtime.
+
+Tests: `PublishOnAdminChangeTest` (2), `SessionGuardFilterTest` (+2),
+`SyncChannelTest` (+1, the stamp).

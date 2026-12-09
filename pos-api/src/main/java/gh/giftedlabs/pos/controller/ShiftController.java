@@ -92,8 +92,9 @@ public class ShiftController {
         // FR-CASH-06 · FR-SET-06: the threshold is the shop's, not a constant
         // in here. It is read at close time so a manager who raises it while a
         // shift is running does not have to wait for a release.
+        // The shift's outlet's threshold, which head office may set apart.
         return shifts.close(id, body.countedCash(), body.note(),
-                settings.cashVarianceThreshold(), actor, clientIp(request));
+                settings.cashVarianceThreshold(shifts.get(id).outletId()), actor, clientIp(request));
     }
 
     /** FR-CASH-03. */

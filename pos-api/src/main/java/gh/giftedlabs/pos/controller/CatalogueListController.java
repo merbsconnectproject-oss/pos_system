@@ -1,5 +1,6 @@
 package gh.giftedlabs.pos.controller;
 
+import gh.giftedlabs.pos.config.HeadOfficeOnly;
 import gh.giftedlabs.pos.dto.CatalogueListItem;
 import gh.giftedlabs.pos.rules.Permission;
 import gh.giftedlabs.pos.security.PosPrincipal;
@@ -55,6 +56,7 @@ public class CatalogueListController {
     }
 
     @PutMapping("/{id}")
+    @HeadOfficeOnly("Renaming a brand, category or unit")
     @PreAuthorize("hasAuthority('" + Permission.Codes.PRODUCT_EDIT + "')")
     public CatalogueListItem rename(@PathVariable String list, @PathVariable UUID id,
                                     @Valid @RequestBody NameRequest body,
@@ -63,6 +65,7 @@ public class CatalogueListController {
     }
 
     @PostMapping("/{id}/active")
+    @HeadOfficeOnly("Activating or deactivating a brand, category or unit")
     @PreAuthorize("hasAuthority('" + Permission.Codes.PRODUCT_EDIT + "')")
     public CatalogueListItem setActive(@PathVariable String list, @PathVariable UUID id,
                                        @RequestParam boolean value,

@@ -37,10 +37,36 @@ public class SettingsController {
         this.settings = settings;
     }
 
+    /**
+     * The default, or with {@code outletId} what that outlet runs on: the
+     * default with its custom sections laid over it. The till asks for the
+     * outlet it is selling at, so a shop with its own tax charges its own.
+     */
     @GetMapping
     @PreAuthorize("isAuthenticated()")
-    public SettingsView current() {
-        return settings.current();
+    public SettingsView current(@RequestParam(required = false) java.util.UUID outletId) {
+        return settings.current(outletId);
+    }
+
+    /** Head office: one outlet's own sections, for editing. */
+    @GetMapping("/outlets/{outletId}")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
+    public gh.giftedlabs.pos.dto.OutletSettingsView outletSettings(@PathVariable java.util.UUID outletId) {
+        return settings.outletSettings(outletId);
+    }
+
+    /**
+     * Head office: set one outlet's own sections. Published to that outlet
+     * alone — its configuration is the only one that changed.
+     */
+    @PutMapping("/outlets/{outletId}")
+    @gh.giftedlabs.pos.config.HeadOfficeOnly("Setting an outlet's own settings")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
+    public gh.giftedlabs.pos.dto.OutletSettingsView updateOutletSettings(
+            @PathVariable java.util.UUID outletId,
+            @Valid @RequestBody gh.giftedlabs.pos.dto.OutletSettingsRequest body,
+            @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
+        return settings.updateOutletSettings(outletId, body, actor, clientIp(request));
     }
 
     /** FR-SET-01 · FR-SET-03 · FR-SET-06 · `L-09`. */
@@ -102,6 +128,45 @@ public class SettingsController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<byte[]> logo() {
         return settings.logo()
+                .map(stored -> ResponseEntity.ok()
+                        .header(HttpHeaders.CONTENT_TYPE, stored.contentType())
+                        .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header(HttpHeaders.CACHE_CONTROL, "private, max-age=60")
+                        .body(stored.bytes()))
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /** FR-OUT-02: an outlet's own logo, printed on its receipts instead of the business's. */
+    @PostMapping("/outlets/{outletId}/logo")
+    @gh.giftedlabs.pos.config.HeadOfficeOnly("Setting an outlet's logo")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
+    public ResponseEntity<Void> uploadOutletLogo(@PathVariable java.util.UUID outletId,
+                                                 @RequestParam("file") MultipartFile file,
+                                                 @AuthenticationPrincipal PosPrincipal actor,
+                                                 HttpServletRequest request) throws IOException {
+        if (file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a logo file");
+        }
+        settings.storeOutletLogo(outletId, file.getBytes(), file.getContentType(), actor, clientIp(request));
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/outlets/{outletId}/logo")
+    @gh.giftedlabs.pos.config.HeadOfficeOnly("Removing an outlet's logo")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
+    public ResponseEntity<Void> removeOutletLogo(@PathVariable java.util.UUID outletId,
+                                                 @AuthenticationPrincipal PosPrincipal actor,
+                                                 HttpServletRequest request) {
+        settings.storeOutletLogo(outletId, null, null, actor, clientIp(request));
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Served like the business logo, for the same reasons. */
+    @GetMapping("/outlets/{outletId}/logo")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<byte[]> outletLogo(@PathVariable java.util.UUID outletId) {
+        return settings.outletLogo(outletId)
                 .map(stored -> ResponseEntity.ok()
                         .header(HttpHeaders.CONTENT_TYPE, stored.contentType())
                         .header(HttpHeaders.CONTENT_DISPOSITION, "inline")

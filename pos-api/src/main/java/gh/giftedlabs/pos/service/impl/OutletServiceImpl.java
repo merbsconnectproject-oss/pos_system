@@ -162,7 +162,9 @@ public class OutletServiceImpl implements OutletService {
         outlet.setPhone(trimmed(request.phone()));
         outlet.setManagerName(trimmed(request.managerName()));
         outlet.setReceiptFooter(trimmed(request.receiptFooter()));
-        outlet.setLogoUrl(trimmed(request.logoUrl()));
+        // An uploaded logo keeps its own address; the outlet form does not
+        // send one, and saving the form must not unlink the picture.
+        if (outlet.getLogoBytes() == null) outlet.setLogoUrl(trimmed(request.logoUrl()));
         // FR-SET-02: absent means leave it alone, not set it to nothing — this
         // form is sent by screens that never show the field.
         if (request.defaultReorderLevel() != null) {

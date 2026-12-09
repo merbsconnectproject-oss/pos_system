@@ -12,7 +12,10 @@ import gh.giftedlabs.pos.rules.CashMovementType;
 import gh.giftedlabs.pos.rules.PaymentMethod;
 import gh.giftedlabs.pos.security.PosPrincipal;
 import gh.giftedlabs.pos.service.AuditService;
+import gh.giftedlabs.pos.service.CloudSyncRequested;
 import gh.giftedlabs.pos.service.ShiftService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
@@ -40,14 +43,23 @@ public class ShiftServiceImpl implements ShiftService {
     private final UserRepository users;
     private final AuditService audit;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
+    /** Without Cloud Sync on close — for unit tests that build the service by hand. */
     public ShiftServiceImpl(ShiftRepository shifts, TerminalRepository terminals, UserRepository users,
                             AuditService audit, Clock clock) {
+        this(shifts, terminals, users, audit, clock, event -> { });
+    }
+
+    @Autowired
+    public ShiftServiceImpl(ShiftRepository shifts, TerminalRepository terminals, UserRepository users,
+                            AuditService audit, Clock clock, ApplicationEventPublisher events) {
         this.shifts = shifts;
         this.terminals = terminals;
         this.users = users;
         this.audit = audit;
         this.clock = clock;
+        this.events = events;
     }
 
     /**
@@ -126,6 +138,8 @@ public class ShiftServiceImpl implements ShiftService {
                         "note", note == null ? "" : note),
                 shift.getOutletId(), shift.getTerminalId(), clientIp);
 
+        // The day's takings reach the owner tonight, not at the next interval.
+        events.publishEvent(new CloudSyncRequested("shift closed"));
         return view(shift);
     }
 
@@ -143,6 +157,7 @@ public class ShiftServiceImpl implements ShiftService {
                     Map.of("expected", expected, "cutoff", cutoff.toString(), "countPending", true),
                     shift.getOutletId(), shift.getTerminalId(), "scheduler");
         }
+        if (!due.isEmpty()) events.publishEvent(new CloudSyncRequested("shifts closed at the day boundary"));
         return due.size();
     }
 
@@ -205,7 +220,7 @@ public class ShiftServiceImpl implements ShiftService {
     }
 
     /**
-     * BR-14: float + cash sales − cash refunds − cash payouts.
+     * BR-14: float + cash sales (tendered less change) − cash refunds − cash payouts.
      *
      * <p>Refunds and payouts are the same thing to this sum — money that left
      * the drawer — and both arrive as negative cash movements, so there is one
@@ -234,6 +249,9 @@ public class ShiftServiceImpl implements ShiftService {
             for (Object[] row : shifts.takingsByMethod(shift.getId())) {
                 byMethod.put(((PaymentMethod) row[0]).name(), (Long) row[1]);
             }
+            // BR-14: cash is what stayed in the drawer, not what was handed over.
+            byMethod.computeIfPresent(PaymentMethod.cash.name(),
+                    (method, tendered) -> tendered - shifts.changeGivenDuring(shift.getId()));
             Object[] summary = shifts.salesSummary(shift.getId());
             saleCount = summary == null ? 0L : ((Number) summary[0]).longValue();
             saleTotal = summary == null ? 0L : ((Number) summary[1]).longValue();

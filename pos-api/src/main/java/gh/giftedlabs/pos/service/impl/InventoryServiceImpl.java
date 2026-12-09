@@ -173,7 +173,7 @@ public class InventoryServiceImpl implements InventoryService {
                                         StockLevel level, PosPrincipal actor) {
         if (!request.type().isAdjustment()) return;
 
-        long threshold = settings.adjustmentApprovalThreshold();
+        long threshold = settings.adjustmentApprovalThreshold(level.getOutletId());
         BigDecimal value = magnitude.multiply(level.getAverageCost());
         if (value.movePointRight(2).compareTo(BigDecimal.valueOf(threshold)) <= 0) return;
 

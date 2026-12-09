@@ -182,6 +182,24 @@ class BackupControllerTest {
         }
     }
 
+    @Nested
+    @DisplayName("the head office recovery kit")
+    class RecoveryKit {
+
+        @Test
+        @DisplayName("is refused with a wrong password, and a cashier may not ask at all")
+        void guarded() throws Exception {
+            String body = "{\"passphrase\": \"a long enough phrase\", \"currentPassword\": \"not mine\"}";
+            mvc.perform(signIn(ownerName).authorise(post("/api/backups/recovery-kit"))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.message").value("Your password is not correct."));
+            mvc.perform(signIn(cashierName).authorise(post("/api/backups/recovery-kit"))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
     private Session signIn(String identifier) throws Exception {
         MockHttpSession http = new MockHttpSession();
         MvcResult csrf = mvc.perform(get("/api/auth/csrf").session(http))

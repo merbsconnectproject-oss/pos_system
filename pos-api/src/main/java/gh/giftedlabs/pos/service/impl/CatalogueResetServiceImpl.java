@@ -50,6 +50,7 @@ public class CatalogueResetServiceImpl implements CatalogueResetService {
             new Step("shift", "Shifts"),
             new Step("goods_receipt_line", null),
             new Step("goods_receipt", "Goods receipts"),
+            new Step("supplier_payment", "Supplier payments"),
             new Step("purchase_order_line", null),
             new Step("purchase_order", "Purchase orders"),
             new Step("inventory_movement", "Stock movements"),

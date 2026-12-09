@@ -29,7 +29,9 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
   const actualCountNum = parseFloat(actualCount) || 0;
   const variance = actualCount === '' ? 0 : actualCountNum - currentStock;
 
-  const storeName = outletId === 'inco-hardware' ? 'Inco Hardware' : 'Apex Electricals';
+  // The outlet's own name. This used to test for a demo id, so every real
+  // store was called "Apex Electricals".
+  const storeName = currentOutlet.name;
 
   const handleAdjust = (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,7 +55,7 @@ export const StockAdjustmentModal: React.FC<StockAdjustmentModalProps> = ({
     const movement: StockMovement = {
       id: `adj-${Date.now()}`,
       timestamp: new Date().toLocaleDateString('en-GB') + ' ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      outletId: outletId as 'inco-hardware' | 'apex-electricals',
+      outletId,
       productId: product.id,
       productName: product.name,
       type,

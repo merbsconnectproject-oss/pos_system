@@ -1,5 +1,6 @@
 package gh.giftedlabs.pos.controller;
 
+import gh.giftedlabs.pos.config.HeadOfficeOnly;
 import gh.giftedlabs.pos.dto.OutletEnrollment;
 import gh.giftedlabs.pos.dto.SyncView;
 import gh.giftedlabs.pos.rules.Permission;
@@ -32,9 +33,11 @@ import java.util.UUID;
 public class SyncController {
 
     private final SyncService sync;
+    private final gh.giftedlabs.pos.service.DeploymentRoleService roles;
 
-    public SyncController(SyncService sync) {
+    public SyncController(SyncService sync, gh.giftedlabs.pos.service.DeploymentRoleService roles) {
         this.sync = sync;
+        this.roles = roles;
     }
 
     /**
@@ -49,8 +52,30 @@ public class SyncController {
         return sync.status();
     }
 
+    /**
+     * Whether this computer is head office or a branch.
+     *
+     * <p>Open to anybody signed in: the product and staff screens need it to
+     * hide what a branch cannot change, and those are seen by people who may
+     * not push.
+     */
+    @GetMapping("/role")
+    @PreAuthorize("isAuthenticated()")
+    public java.util.Map<String, String> role() {
+        return java.util.Map.of("role", roles.role().name());
+    }
+
+    /** Head office: each branch, and how current it is in each direction. */
+    @GetMapping("/branches")
+    @HeadOfficeOnly("Viewing branch sync status")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
+    public java.util.List<SyncView.Branch> branches() {
+        return sync.branches();
+    }
+
     /** Owner: publish one outlet's configuration. */
     @PostMapping("/config/{outletId}")
+    @HeadOfficeOnly("Publishing configuration")
     @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
     public SyncView.Configuration publish(@PathVariable UUID outletId,
                                           @AuthenticationPrincipal PosPrincipal actor,
@@ -83,6 +108,7 @@ public class SyncController {
      * whole shop sees may also authorise a computer to receive it.
      */
     @PostMapping("/enrollment/{outletId}")
+    @HeadOfficeOnly("Producing a setup file")
     @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
     public ResponseEntity<OutletEnrollment> enrollment(@PathVariable UUID outletId,
                                                        @AuthenticationPrincipal PosPrincipal actor,

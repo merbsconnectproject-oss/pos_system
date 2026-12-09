@@ -66,8 +66,28 @@ public interface ShiftRepository extends JpaRepository<Shift, UUID> {
                    @Param("method") PaymentMethod method,
                    @Param("status") gh.giftedlabs.pos.entity.Sale.Status status);
 
+    /**
+     * BR-14: change handed back out of the drawer on this shift's sales.
+     *
+     * <p>A cash payment records what the customer handed over, not what stayed
+     * in the till. Overpayment is only accepted when every part is cash, so the
+     * change always comes out of this drawer.
+     */
+    @Query("""
+           select coalesce(sum(sale.changeDue), 0) from Sale sale
+            where sale.shiftId = :shiftId and sale.status = :status
+           """)
+    long changeGiven(@Param("shiftId") UUID shiftId,
+                     @Param("status") gh.giftedlabs.pos.entity.Sale.Status status);
+
+    default long changeGivenDuring(UUID shiftId) {
+        return changeGiven(shiftId, gh.giftedlabs.pos.entity.Sale.Status.COMPLETED);
+    }
+
+    /** BR-14: cash that stayed in the drawer — tendered less the change given back. */
     default long cashTakenDuring(UUID shiftId) {
-        return takingsBy(shiftId, PaymentMethod.cash, gh.giftedlabs.pos.entity.Sale.Status.COMPLETED);
+        return takingsBy(shiftId, PaymentMethod.cash, gh.giftedlabs.pos.entity.Sale.Status.COMPLETED)
+                - changeGivenDuring(shiftId);
     }
 
     /** FR-CASH-07: what came in by every other method, for reconciliation. */

@@ -41,8 +41,8 @@ public record ProductRequest(
 
         @Size(max = 500) String imageUrl,
 
-        @Valid List<SellingUnitRequest> sellingUnits,
-        @Valid List<BarcodeRequest> barcodes,
+        List<@Valid SellingUnitRequest> sellingUnits,
+        List<@Valid BarcodeRequest> barcodes,
 
         /**
          * The stores that carry this product. Null leaves an existing product's

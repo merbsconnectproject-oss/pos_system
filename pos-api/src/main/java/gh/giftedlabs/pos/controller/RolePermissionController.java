@@ -1,5 +1,6 @@
 package gh.giftedlabs.pos.controller;
 
+import gh.giftedlabs.pos.config.HeadOfficeOnly;
 import gh.giftedlabs.pos.rules.Permission;
 import gh.giftedlabs.pos.rules.Role;
 import gh.giftedlabs.pos.security.PosPrincipal;
@@ -46,6 +47,7 @@ public class RolePermissionController {
      * giving one, and merging would make removal impossible.
      */
     @PutMapping("/{role}/permissions")
+    @HeadOfficeOnly("Changing what a role may do")
     @PreAuthorize("hasAuthority('" + Permission.Codes.USER_MANAGE + "')")
     public Map<String, List<String>> replace(@PathVariable String role,
                                              @RequestBody PermissionList body,
@@ -62,6 +64,7 @@ public class RolePermissionController {
 
     /** Puts a role back to what the system ships with. */
     @PostMapping("/{role}/permissions/reset")
+    @HeadOfficeOnly("Changing what a role may do")
     @PreAuthorize("hasAuthority('" + Permission.Codes.USER_MANAGE + "')")
     public Map<String, List<String>> reset(@PathVariable String role,
                                            @AuthenticationPrincipal PosPrincipal actor,

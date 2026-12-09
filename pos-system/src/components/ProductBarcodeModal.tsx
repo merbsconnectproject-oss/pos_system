@@ -173,7 +173,7 @@ export const ProductBarcodeModal: React.FC<ProductBarcodeModalProps> = ({
   if (!isOpen || !selectedProduct) return null;
 
   // Active product stock for "Match Stock" feature
-  const outletKey = currentOutlet?.id || 'inco-hardware';
+  const outletKey = currentOutlet?.id ?? '';
   const currentStock = selectedProduct.stock[outletKey] || Object.values(selectedProduct.stock)[0] || 1;
 
   const handlePrint = () => {

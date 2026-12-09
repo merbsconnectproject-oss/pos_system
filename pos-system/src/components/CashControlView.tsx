@@ -19,11 +19,11 @@ interface CashControlViewProps {
    * most often that the variance needs a note (BR-14). The screen keeps the
    * count until this resolves.
    */
-  onCloseShift: (countedCash: number, note?: string) => Promise<void> | void;
+  onCloseShift: (countedCash: number, note?: string) => Promise<unknown> | void;
   onAddMovement: (movement: CashMovement) => void;
 }
 
-import { formatMoney as money, roundMoney } from '../money';
+import { cashKept, formatMoney as money, roundMoney } from '../money';
 
 export const CashControlView: React.FC<CashControlViewProps> = ({ shiftInfo, sales, cashMovements, shiftRecords, currentOutlet, outlets, onOpenShift, onCloseShift, onAddMovement }) => {
   const [tab, setTab] = useState<CashTab>('shifts');
@@ -52,8 +52,8 @@ export const CashControlView: React.FC<CashControlViewProps> = ({ shiftInfo, sal
   const visibleShifts = scopedShifts.slice((shiftPage - 1) * pageSize, shiftPage * pageSize);
   const visibleCashMovements = scopedCashMovements.slice((movementPage - 1) * pageSize, movementPage * pageSize);
   const scopedSales = useMemo(() => sales.filter((sale) => sale.status !== 'VOIDED' && (outlet === 'all' || sale.outletId === outlet)), [sales, outlet]);
-  const cashSales = scopedSales.reduce((sum, sale) => sum + sale.payments.filter((payment) => payment.method === 'cash').reduce((total, payment) => total + payment.amount, 0), 0);
-  const methodTotals = ['cash', 'momo', 'card', 'transfer'].map((method) => ({ method, total: scopedSales.reduce((sum, sale) => sum + sale.payments.filter((payment) => payment.method === method).reduce((total, payment) => total + payment.amount, 0), 0) }));
+  const cashSales = scopedSales.reduce((sum, sale) => sum + cashKept(sale), 0);
+  const methodTotals = ['cash', 'momo', 'card', 'transfer'].map((method) => ({ method, total: method === 'cash' ? cashSales : scopedSales.reduce((sum, sale) => sum + sale.payments.filter((payment) => payment.method === method).reduce((total, payment) => total + payment.amount, 0), 0) }));
   /**
    * BR-13/BR-14: submit the drawer count, and keep it until the server takes it.
    *

@@ -1,4 +1,5 @@
 import { request } from './apiClient';
+import { fromPesewas, toPesewas } from './money';
 import type { Supplier } from './types';
 
 /**
@@ -20,7 +21,42 @@ export interface SupplierWire {
   outletId?: string | null;
   active: boolean;
   totalSupplied: number;
+  totalPaid?: number;
+  balance?: number;
   createdAt: string;
+}
+
+export type SupplierPaymentMethod = 'CASH' | 'MOBILE_MONEY' | 'BANK_TRANSFER' | 'CHEQUE';
+
+/** Money paid to a supplier. Amounts here are in cedis; the wire carries pesewas. */
+export interface SupplierPayment {
+  id: string;
+  supplierId: string;
+  outletId?: string | null;
+  paidOn: string;
+  amount: number;
+  method: SupplierPaymentMethod;
+  reference?: string | null;
+  note?: string | null;
+  recordedBy: string;
+  createdAt: string;
+  voided: boolean;
+  voidedBy?: string | null;
+  voidedAt?: string | null;
+  voidReason?: string | null;
+}
+
+type SupplierPaymentWire = Omit<SupplierPayment, 'amount'> & { amount: number };
+
+const toPayment = (wire: SupplierPaymentWire): SupplierPayment => ({ ...wire, amount: fromPesewas(wire.amount) });
+
+export interface SupplierPaymentDraft {
+  amount: number;
+  paidOn: string;
+  method: SupplierPaymentMethod;
+  reference?: string;
+  note?: string;
+  outletId?: string | null;
 }
 
 export const toSupplier = (wire: SupplierWire): Supplier => ({
@@ -34,6 +70,8 @@ export const toSupplier = (wire: SupplierWire): Supplier => ({
   paymentTerms: (wire.paymentTerms || 'Cash on Delivery') as Supplier['paymentTerms'],
   address: wire.address || '',
   totalSupplied: wire.totalSupplied,
+  totalPaid: wire.totalPaid ?? 0,
+  balance: wire.balance ?? wire.totalSupplied,
   outletId: wire.outletId || 'all-outlets',
   categorySupplied: wire.categorySupplied || undefined,
   active: wire.active,
@@ -106,6 +144,31 @@ export const suppliersApi = {
       .then(toSupplier),
 
   history: (id: string) => request<ReceiptResult[]>(`/api/suppliers/${encodeURIComponent(id)}/receipts`),
+
+  get: (id: string) => request<SupplierWire>(`/api/suppliers/${encodeURIComponent(id)}`).then(toSupplier),
+
+  payments: (id: string) =>
+    request<SupplierPaymentWire[]>(`/api/suppliers/${encodeURIComponent(id)}/payments`)
+      .then((rows) => rows.map(toPayment)),
+
+  recordPayment: (id: string, draft: SupplierPaymentDraft) =>
+    request<SupplierPaymentWire>(`/api/suppliers/${encodeURIComponent(id)}/payments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        amount: toPesewas(draft.amount),
+        paidOn: draft.paidOn,
+        method: draft.method,
+        reference: draft.reference?.trim() || null,
+        note: draft.note?.trim() || null,
+        outletId: draft.outletId && draft.outletId !== 'all-outlets' ? draft.outletId : null,
+      }),
+    }).then(toPayment),
+
+  voidPayment: (id: string, paymentId: string, reason: string) =>
+    request<SupplierPaymentWire>(
+      `/api/suppliers/${encodeURIComponent(id)}/payments/${encodeURIComponent(paymentId)}/void`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    ).then(toPayment),
   productHistory: (productId: string) => request<ReceiptResult[]>(`/api/products/${encodeURIComponent(productId)}/purchase-history`),
 };
 

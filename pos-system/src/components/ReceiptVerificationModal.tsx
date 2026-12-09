@@ -178,7 +178,12 @@ export const ReceiptVerificationModal: React.FC<ReceiptVerificationModalProps> =
                   <span>-GH₵ {sale.discountTotal.toFixed(2)}</span>
                 </div>
               )}
-              {/* AS-1: VAT is out of Stage 1 scope — receipts show prices as charged, no tax line. */}
+              {(sale.taxTotal ?? 0) > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span>Tax ({sale.taxRatePercent ?? 0}%)</span>
+                  <span>GH₵ {(sale.taxTotal ?? 0).toFixed(2)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-sm font-black text-slate-900 pt-1 border-t border-slate-200">
                 <span>TOTAL PAID</span>
                 <span className="text-emerald-700 font-mono">

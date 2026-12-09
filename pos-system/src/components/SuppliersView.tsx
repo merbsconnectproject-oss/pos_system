@@ -5,6 +5,7 @@ import { InfoHint } from './InfoHint';
 import { TablePagination } from './TablePagination';
 import { goodsReceiptApi, suppliersApi, type ReceiptResult } from '../suppliersApi';
 import { PurchaseOrdersView } from './PurchaseOrdersView';
+import { SupplierPaymentsPanel } from './SupplierPaymentsPanel';
 import type { PurchaseOrder } from '../purchaseOrdersApi';
 
 type SupplierMode = 'list' | 'receipts' | 'purchase-orders' | 'balances';
@@ -28,6 +29,15 @@ interface SuppliersViewProps {
    * goods receipt with the order's outstanding lines filled in.
    */
   onReceiveAgainstOrder?: (order: PurchaseOrder) => void;
+  /** Recording or voiding a supplier payment needs supplier.manage. */
+  canManagePayments?: boolean;
+  /**
+   * FR-SUP-06: undo a confirmed delivery with a correcting document. Needs
+   * stock.receive; absent, the receipts tab stays read-only.
+   */
+  onReverseReceipt?: (receipt: ReceiptResult) => Promise<void>;
+  /** The supplier as the server has it after a payment, so the list's totals move. */
+  onSupplierRefreshed?: (supplier: Supplier) => void;
 }
 
 const formatMoney = (amount: number) => `GH₵ ${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -43,7 +53,13 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
   onSetSupplierActive,
   onReceiveStock,
   onReceiveAgainstOrder,
+  canManagePayments = false,
+  onSupplierRefreshed,
+  onReverseReceipt,
 }) => {
+  const [reversing, setReversing] = useState<string | null>(null);
+  const [reverseBusy, setReverseBusy] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [activeMode, setActiveMode] = useState<SupplierMode>('list');
   const [searchTerm, setSearchTerm] = useState('');
   const [storeFilter, setStoreFilter] = useState(currentOutlet.id === 'all-outlets' ? 'all' : currentOutlet.id);
@@ -57,7 +73,7 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const realOutlets = outlets.filter((outlet) => outlet.id !== 'all-outlets');
-  const defaultOutlet = currentOutlet.id === 'all-outlets' ? realOutlets[0]?.id || 'inco-hardware' : currentOutlet.id;
+  const defaultOutlet = currentOutlet.id === 'all-outlets' ? realOutlets[0]?.id ?? '' : currentOutlet.id;
   const [form, setForm] = useState({
     outletId: '',
     name: '',
@@ -77,6 +93,37 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
         return searchTerm.toLowerCase().split(/\s+/).filter(Boolean).every((term) => haystack.includes(term));
       }),
     [searchTerm, storeFilter, suppliers]
+  );
+
+  // Suppliers that exist but are filtered out — kept apart from "none at all",
+  // which used to be the only thing either empty view could say.
+  const hiddenElsewhere = suppliers.length - filtered.length;
+  const filterOutletName = realOutlets.find((outlet) => outlet.id === storeFilter)?.name;
+  const emptyMessage = () => (
+    <>
+      <Building className="w-12 h-12 mx-auto text-slate-300" />
+      {suppliers.length === 0 ? (
+        <>
+          <h3 className="mt-3 font-black text-slate-900">No suppliers yet</h3>
+          <button onClick={startCreate} className="mt-2 text-sm font-bold text-accent-600 hover:underline">Add supplier</button>
+        </>
+      ) : (
+        <>
+          <h3 className="mt-3 font-black text-slate-900">
+            {searchTerm.trim() ? 'No supplier matches this search' : `No suppliers at ${filterOutletName ?? 'this outlet'}`}
+          </h3>
+          <p className="mt-1 text-xs text-slate-500">
+            {hiddenElsewhere} supplier{hiddenElsewhere === 1 ? ' is' : 's are'} hidden by the {searchTerm.trim() ? 'search or outlet filter' : 'outlet filter'}.
+          </p>
+          <button
+            onClick={() => { setStoreFilter('all'); setSearchTerm(''); }}
+            className="mt-2 text-sm font-bold text-accent-600 hover:underline"
+          >
+            Show all suppliers
+          </button>
+        </>
+      )}
+    </>
   );
 
   const startCreate = () => {
@@ -142,7 +189,8 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
       .catch(() => { if (!cancelled) setHistoryError('Could not load this supplier\'s purchase history.'); })
       .finally(() => { if (!cancelled) setHistoryLoading(false); });
     return () => { cancelled = true; };
-  }, [selectedSupplier]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSupplier?.id]);
 
   useEffect(() => {
     if (activeMode !== 'receipts') return;
@@ -160,7 +208,22 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
       .catch(() => { if (!cancelled) setHistoryError('Could not load receipt history.'); })
       .finally(() => { if (!cancelled) setHistoryLoading(false); });
     return () => { cancelled = true; };
-  }, [activeMode, currentOutlet.id, realOutlets.map((outlet) => outlet.id).join(',')]);
+  }, [activeMode, currentOutlet.id, realOutlets.map((outlet) => outlet.id).join(','), historyVersion]);
+
+  const confirmReverse = async (receipt: ReceiptResult) => {
+    if (!onReverseReceipt) return;
+    setReverseBusy(true);
+    setHistoryError(null);
+    try {
+      await onReverseReceipt(receipt);
+      setReversing(null);
+      setHistoryVersion((version) => version + 1);
+    } catch (failure) {
+      setHistoryError(failure instanceof Error && failure.message ? failure.message : 'The receipt was not reversed.');
+    } finally {
+      setReverseBusy(false);
+    }
+  };
 
   const supplierProducts = (supplier: Supplier) =>
     products.filter((product) => {
@@ -246,11 +309,7 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
                   ))}
                   {filtered.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="py-16 text-center">
-                        <Building className="w-12 h-12 mx-auto text-slate-300" />
-                        <h3 className="mt-3 font-black text-slate-900">No suppliers yet</h3>
-                        <button onClick={startCreate} className="mt-2 text-sm font-bold text-accent-600 hover:underline">Add supplier</button>
-                      </td>
+                      <td colSpan={6} className="py-16 text-center">{emptyMessage()}</td>
                     </tr>
                   )}
                 </tbody>
@@ -267,18 +326,46 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
             <FileText className="w-5 h-5 text-accent-600" />
             <div>
               <h2 className="text-sm font-black text-slate-900">Receipt History</h2>
-              <p className="text-xs text-slate-500">Read-only goods receipt records and movement references.</p>
+              <p className="text-xs text-slate-500">
+                {onReverseReceipt
+                  ? 'A confirmed receipt is never edited. One entered wrongly is reversed, which takes its stock back out, and then entered again.'
+                  : 'Read-only goods receipt records and movement references.'}
+              </p>
             </div>
           </div>
           {historyError && <div className="m-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">{historyError}</div>}
           {historyLoading && <div className="py-14 text-center text-sm text-slate-500">Loading recorded receipts…</div>}
           {!historyLoading && <div className="divide-y divide-slate-100">
             {receiptHistory.map((receipt) => (
-              <div key={receipt.id} className="p-4 grid grid-cols-1 md:grid-cols-[1fr_140px_120px_160px] gap-3 items-center">
-                <div><div className="font-bold text-slate-900">{receipt.supplierName}</div><div className="text-xs text-slate-500">{receipt.lines.length} line{receipt.lines.length === 1 ? '' : 's'}{receipt.reference ? ` · ${receipt.reference}` : ''}{receipt.reversed ? ' · Reversed' : ''}</div></div>
-                <span className="font-mono text-xs text-slate-600">{receipt.lines.map((line) => line.productName).join(', ')}</span>
-                <span className="font-black text-slate-900">{formatMoney(Number(receipt.total))}</span>
-                <span className="text-xs text-slate-500">{receipt.confirmedAt ? new Date(receipt.confirmedAt).toLocaleString() : 'Unconfirmed'}</span>
+              <div key={receipt.id} className="p-4">
+                <div className="grid grid-cols-1 md:grid-cols-[1fr_140px_120px_160px_90px] gap-3 items-center">
+                  <div><div className="font-bold text-slate-900">{receipt.supplierName}</div><div className="text-xs text-slate-500">{receipt.lines.length} line{receipt.lines.length === 1 ? '' : 's'}{receipt.reference ? ` · ${receipt.reference}` : ''}{receipt.reversed ? ' · Reversed' : ''}{receipt.reversesId ? ' · Reversal' : ''}</div></div>
+                  <span className="font-mono text-xs text-slate-600">{receipt.lines.map((line) => line.productName).join(', ')}</span>
+                  <span className="font-black text-slate-900">{formatMoney(Number(receipt.total))}</span>
+                  <span className="text-xs text-slate-500">{receipt.confirmedAt ? new Date(receipt.confirmedAt).toLocaleString() : 'Unconfirmed'}</span>
+                  <span className="md:text-right">
+                    {onReverseReceipt && receipt.confirmedAt && !receipt.reversed && !receipt.reversesId && reversing !== receipt.id && (
+                      <button type="button" onClick={() => setReversing(receipt.id)} className="text-xs font-bold text-rose-700 hover:underline">
+                        Reverse
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {reversing === receipt.id && (
+                  <div role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 p-3 flex flex-col sm:flex-row sm:items-center gap-2 justify-between">
+                    <span className="text-xs text-rose-900">
+                      Take these {receipt.lines.length} line{receipt.lines.length === 1 ? '' : 's'} back out of stock and cancel {formatMoney(Number(receipt.total))} owed to {receipt.supplierName}?
+                    </span>
+                    <span className="flex gap-2 shrink-0">
+                      <button type="button" disabled={reverseBusy} onClick={() => void confirmReverse(receipt)} className="rounded-lg bg-red-600 hover:bg-red-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">
+                        {reverseBusy ? 'Reversing…' : 'Reverse receipt'}
+                      </button>
+                      <button type="button" onClick={() => setReversing(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-600">
+                        Keep
+                      </button>
+                    </span>
+                  </div>
+                )}
               </div>
             ))}
             {receiptHistory.length === 0 && <div className="py-14 text-center text-sm text-slate-500">No goods receipts posted yet.</div>}
@@ -299,16 +386,53 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
         />
       )}
 
+      {/*
+        Every supplier in view, not the first six, and something to read when
+        there are none. What is shown is what was bought: the system records
+        confirmed goods receipts, not supplier invoices or payments, so it
+        cannot yet say what is owed — and says so once, not on every card.
+      */}
       {activeMode === 'balances' && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {filtered.slice(0, 6).map((supplier) => (
-            <div key={supplier.id} className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs">
-              <Wallet className="w-5 h-5 text-accent-600" />
-              <h3 className="mt-3 text-sm font-black text-slate-900">{supplier.name}</h3>
-              <div className="mt-1 text-2xl font-black text-slate-900">{formatMoney(supplier.totalSupplied)}</div>
-              <p className="text-xs text-slate-500 mt-1">Total recorded purchases. Supplier balances require the deferred invoice/payment model.</p>
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+            Owed is goods received (confirmed goods receipts) less payments recorded. Open a supplier to record a
+            payment. Deliveries already paid for before payments were tracked will show as owed until a payment is
+            recorded for them.
+          </div>
+          {filtered.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 flex items-center justify-between">
+              <span className="text-xs font-black uppercase text-slate-500">Total owed to suppliers shown</span>
+              <span className="text-xl font-black text-rose-700 tabular-nums">
+                {formatMoney(filtered.reduce((sum, supplier) => sum + Math.max(0, supplier.balance ?? supplier.totalSupplied), 0))}
+              </span>
             </div>
-          ))}
+          )}
+          {filtered.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white py-16 text-center">{emptyMessage()}</div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[...filtered].sort((a, b) => (b.balance ?? b.totalSupplied) - (a.balance ?? a.totalSupplied)).map((supplier) => (
+                <button
+                  key={supplier.id}
+                  type="button"
+                  onClick={() => setSelectedSupplier(supplier)}
+                  className="text-left bg-white rounded-xl border border-slate-200 p-5 shadow-xs hover:border-accent-300 transition-colors"
+                >
+                  <Wallet className="w-5 h-5 text-accent-600" />
+                  <h3 className="mt-3 text-sm font-black text-slate-900">{supplier.name}</h3>
+                  <div className="mt-2 text-[10px] font-black uppercase text-slate-400">
+                    {(supplier.balance ?? supplier.totalSupplied) < 0 ? 'Paid ahead' : 'Owed'}
+                  </div>
+                  <div className={`text-2xl font-black tabular-nums ${(supplier.balance ?? supplier.totalSupplied) > 0 ? 'text-rose-700' : 'text-slate-900'}`}>
+                    {formatMoney(Math.abs(supplier.balance ?? supplier.totalSupplied))}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Purchased {formatMoney(supplier.totalSupplied)} · Paid {formatMoney(supplier.totalPaid ?? 0)} · {supplier.paymentTerms || 'no terms set'}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -336,6 +460,17 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
                   </div>
                 ))}
               </div>
+              <SupplierPaymentsPanel
+                supplier={selectedSupplier}
+                outlets={realOutlets}
+                defaultOutletId={currentOutlet.id === 'all-outlets' ? '' : currentOutlet.id}
+                canManage={canManagePayments}
+                formatMoney={formatMoney}
+                onChanged={(updated) => {
+                  setSelectedSupplier(updated);
+                  onSupplierRefreshed?.(updated);
+                }}
+              />
               <section className="rounded-xl border border-slate-200 overflow-hidden">
                 <div className="px-4 py-3 bg-slate-50 border-b border-slate-200"><h3 className="text-sm font-black text-slate-900">Products supplied</h3></div>
                 <div className="divide-y divide-slate-100">

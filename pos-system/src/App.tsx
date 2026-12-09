@@ -76,6 +76,7 @@ import {
   workspaceLocationKey,
 } from './workspaceLocation';
 import { useScrollReveal } from './useScrollReveal';
+import { syncApi, type SyncStatus } from './syncApi';
 
 /**
  * Outlets now come from the API, so a session's outlet id *is* the app's outlet
@@ -277,6 +278,7 @@ export default function App() {
     if (customerList.status === 'fulfilled') setCustomers(customerList.value);
 
     if (settings.status === 'fulfilled') {
+      setBusinessDefaults(settings.value);
       setGeneralSettings(settings.value);
       setAccentColor(settings.value.accentColor);
     }
@@ -406,7 +408,13 @@ export default function App() {
   // `J-06`: the role baselines come from the same enum the server
   // authorises with, so the matrix cannot describe rights it does not grant.
   const [rolesPermissions, setRolesPermissions] = useState<RolePermissions[]>([]);
+  // What the selected outlet runs on: the business default with that outlet's
+  // own sections laid over it. The till, receipts and limits read this one.
   const [generalSettings, setGeneralSettings] = useState<GeneralSettings>(DEFAULT_GENERAL_SETTINGS);
+  // The business default itself — what the Settings screen edits as "All outlets".
+  const [businessDefaults, setBusinessDefaults] = useState<GeneralSettings>(DEFAULT_GENERAL_SETTINGS);
+  // Bumped when an outlet's own settings change, to read its effective ones again.
+  const [outletSettingsVersion, setOutletSettingsVersion] = useState(0);
 
   // Shift & Cash Drawer state (PRD BR-14)
   /**
@@ -476,12 +484,62 @@ export default function App() {
    * that looked nothing like the copy it reprinted.
    */
   const slipBranding = receiptBranding(generalSettings, currentOutlet);
+
+  // A shop can have its own tax, limits and receipt settings, so switching
+  // outlet switches what the till runs on. "All stores" is no one outlet: the
+  // default. A failure leaves the last good settings rather than none.
+  useEffect(() => {
+    if (!currentUser || !currentOutletId) return;
+    let active = true;
+    const outletId = currentOutletId === ALL_STORES.id ? undefined : currentOutletId;
+    void settingsApi.load(outletId)
+      .then((effective) => { if (active) setGeneralSettings(effective); })
+      .catch((failure) => console.error('[workspace] outlet settings failed to load', failure));
+    return () => { active = false; };
+  }, [currentUser, currentOutletId, businessDefaults, outletSettingsVersion]);
   const roleBaseline = rolesPermissions.find((item) => item.role === currentUser?.role)?.permissions;
   const permissions = resolvePermissions(
     currentUser?.effectivePermissions || roleBaseline || [],
     currentUser?.effectivePermissions ? undefined : currentUser?.permissionOverrides,
   );
   const can = permissions.has;
+
+  /**
+   * FR-SYNC-04: whether head office is seeing this computer's work.
+   *
+   * Selling never waits on the internet — the counter's database is the
+   * record — so "offline" is not a warning about selling. What can go wrong is
+   * quieter: sales piling up here that head office never receives. Checked for
+   * people who can push, every five minutes.
+   */
+  const [syncHealth, setSyncHealth] = useState<SyncStatus | null>(null);
+  const maySeeSync = Boolean(currentUser) && can('sync.push');
+  useEffect(() => {
+    if (!maySeeSync) {
+      setSyncHealth(null);
+      return;
+    }
+    let live = true;
+    const check = () => syncApi.status()
+      .then((status) => { if (live) setSyncHealth(status); })
+      .catch(() => { /* the banner keeps what it last knew */ });
+    void check();
+    const timer = window.setInterval(check, 5 * 60 * 1000);
+    return () => { live = false; window.clearInterval(timer); };
+  }, [maySeeSync]);
+
+  const syncWarning = (() => {
+    if (!syncHealth || syncHealth.mode === 'CONSOLIDATOR') return null;
+    if (!syncHealth.configured) {
+      return 'Cloud Sync is not set up on this computer, so its sales are not reaching head office. Selling is not affected.';
+    }
+    if (syncHealth.pendingRows === 0) return null;
+    const last = syncHealth.lastPushedAt ? new Date(syncHealth.lastPushedAt) : null;
+    if (last && Date.now() - last.getTime() < 3 * 60 * 60 * 1000) return null;
+    return `Head office's view is out of date: ${syncHealth.pendingRows} record${syncHealth.pendingRows === 1 ? '' : 's'} waiting to send`
+      + `${last ? ` since ${last.toLocaleString()}` : ''}. Selling is not affected. See Settings › Cloud Sync.`;
+  })();
+
   const handleSelectOutlet = (outletId: OutletId) => {
     // FR-OUT-05/06: only outlet.view_all may leave the assigned branch.
     if (!currentUser) return;
@@ -1272,9 +1330,14 @@ export default function App() {
 
     return shiftsApi.close(shiftInfo.id, countedCash, note)
       .then((wire) => {
-        setShiftInfo(toShiftInfo(wire));
+        // The closed shift is the only place the expectation exists, so it is
+        // handed back to the screen that asked rather than read off shiftInfo,
+        // which the next workspace refresh resets to the no-shift blank.
+        const closed = toShiftInfo(wire);
+        setShiftInfo(closed);
         setShiftRecords((prev) => prev.map((record) =>
           record.id === wire.id ? toShiftRecord(wire, currentOutlet.name) : record));
+        return closed;
       })
       .catch((failure) => {
         // Session problems are the shell's business; everything else belongs on
@@ -1412,7 +1475,7 @@ export default function App() {
     if (!currentUser || !shiftInfo.isOpen) return;
     let active = true;
     const refreshShift = () => {
-      void shiftsApi.current()
+      void shiftsApi.currentInBackground()
         .then(async (open) => {
           if (!active) return;
           if (open) {
@@ -1435,6 +1498,42 @@ export default function App() {
     const timer = window.setInterval(refreshShift, 30_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [currentUser?.id, currentOutletId, currentOutlet?.name, shiftInfo.id, shiftInfo.isOpen]);
+
+  /**
+   * Permissions the owner grants from head office reach this screen without
+   * anybody signing out.
+   *
+   * The server already authorises every request on the user's current rights;
+   * this keeps the buttons in step with it — a cashier given "add products"
+   * sees the button within a minute of the branch taking the change, and one
+   * whose right was taken away stops seeing it. Asked in the background, so
+   * the check never keeps an idle counter from locking.
+   */
+  useEffect(() => {
+    if (!currentUser) return;
+    let active = true;
+    const refresh = () => {
+      void authApi.currentInBackground()
+        .then((session) => {
+          if (!active) return;
+          const next = accountFromSession(session, outlets);
+          setCurrentUser((previous) => {
+            if (!previous || previous.id !== next.id) return previous;
+            const before = [...(previous.effectivePermissions || [])].sort().join();
+            const after = [...(next.effectivePermissions || [])].sort().join();
+            return before === after && previous.role === next.role ? previous : next;
+          });
+        })
+        .catch(() => { /* a lock or a lost session is announced by the request layer */ });
+    };
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [currentUser?.id, outlets]);
 
   /**
    * BR-15: the audit log is the server's, not the browser's.
@@ -1485,19 +1584,21 @@ export default function App() {
    * is the failure this whole feature exists to prevent.
    */
   const handleUpdateGeneralSettings = (next: GeneralSettings) => {
-    const previous = generalSettings;
-    setGeneralSettings(next);
+    // The default, for every outlet that has not set the section apart. The
+    // selected outlet's effective settings are read again once it is saved.
+    const previous = businessDefaults;
+    setBusinessDefaults(next);
     setAccentColor(next.accentColor);
 
     void settingsApi.save(next)
       .then((saved) => {
-        setGeneralSettings(saved);
+        setBusinessDefaults(saved);
         setAccentColor(saved.accentColor);
       })
       .catch((failure) => {
         // Put the screen back. Leaving the rejected values on it would be a
         // screen that disagrees with the till.
-        setGeneralSettings(previous);
+        setBusinessDefaults(previous);
         setAccentColor(previous.accentColor);
         reportUserFailure(failure);
       });
@@ -1506,18 +1607,24 @@ export default function App() {
   const handleUpdateAppearance = (
     next: Pick<GeneralSettings, 'accentColor' | 'fontFamily' | 'fontScalePercent'>,
   ) => {
-    const previous = generalSettings;
-    const optimistic = { ...generalSettings, ...next };
-    setGeneralSettings(optimistic);
-    setAccentColor(optimistic.accentColor);
+    // Appearance is the business's, never an outlet's: both copies take it.
+    const previous = businessDefaults;
+    const previousEffective = generalSettings;
+    const appearance = (from: Pick<GeneralSettings, 'accentColor' | 'fontFamily' | 'fontScalePercent'>) => ({
+      accentColor: from.accentColor, fontFamily: from.fontFamily, fontScalePercent: from.fontScalePercent,
+    });
+    setBusinessDefaults({ ...businessDefaults, ...appearance(next) });
+    setGeneralSettings({ ...generalSettings, ...appearance(next) });
+    setAccentColor(next.accentColor);
 
     void settingsApi.saveAppearance(next)
       .then((saved) => {
-        setGeneralSettings(saved);
+        setBusinessDefaults(saved);
         setAccentColor(saved.accentColor);
       })
       .catch((failure) => {
-        setGeneralSettings(previous);
+        setBusinessDefaults(previous);
+        setGeneralSettings(previousEffective);
         setAccentColor(previous.accentColor);
         reportUserFailure(failure);
       });
@@ -1832,7 +1939,8 @@ export default function App() {
         />
 
         <main ref={mainScrollRef} className="app-main flex-1 overflow-y-auto bg-[#f8f9fa] pb-12" data-active-page={activeTab}>
-          {isOffline && <div className="sticky top-0 z-20 flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800"><WifiOff className="h-4 w-4" /> Offline mode: committed work remains available and new transactions will queue for sync.</div>}
+          {isOffline && <div role="status" className="sticky top-0 z-20 flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800"><WifiOff className="h-4 w-4 shrink-0" /> No internet. Keep selling as normal: everything is saved on this computer and goes to head office when the connection returns.</div>}
+          {!isOffline && syncWarning && <div role="status" className="sticky top-0 z-20 flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800"><AlertTriangle className="h-4 w-4 shrink-0" /> {syncWarning}</div>}
           {workspaceFailures.length > 0 && (
             <div
               className="sticky top-0 z-20 flex flex-wrap items-center gap-3 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800"
@@ -2164,6 +2272,17 @@ export default function App() {
               onAddSupplier={handleAddSupplier}
               onUpdateSupplier={handleUpdateSupplier}
               onSetSupplierActive={handleSetSupplierActive}
+              canManagePayments={permissions.has('supplier.manage')}
+              onReverseReceipt={permissions.has('stock.receive') ? async (receipt) => {
+                await goodsReceiptApi.reverse(receipt.id);
+                await Promise.all([
+                  refreshStockAt(receipt.outletId ? [receipt.outletId] : outlets.map((outlet) => outlet.id).filter((id) => id !== 'all-outlets')),
+                  refreshMovements(),
+                  refreshSuppliers(),
+                ]);
+              } : undefined}
+              onSupplierRefreshed={(updated) =>
+                setSuppliers((current) => current.map((supplier) => (supplier.id === updated.id ? updated : supplier)))}
               onReceiveStock={() => openReceiving()}
               onReceiveAgainstOrder={(order) => {
                 setReceivingAgainst(order);
@@ -2240,8 +2359,9 @@ export default function App() {
               onCreateUser={handleCreateUser}
               rolesPermissions={rolesPermissions}
               onUpdateRolesPermissions={handleUpdateRolesPermissions}
-              generalSettings={generalSettings}
+              generalSettings={businessDefaults}
               onUpdateGeneralSettings={handleUpdateGeneralSettings}
+              onOutletSettingsChanged={() => setOutletSettingsVersion((version) => version + 1)}
               onUpdateAppearance={handleUpdateAppearance}
               onAddAuditLog={(entry) =>
                 setAuditLogs((prev) => [
@@ -2427,8 +2547,12 @@ export default function App() {
         onSaleCompleted={handleSaleCompleted}
         currencyCode={generalSettings.currencyCode}
         currencySymbol={generalSettings.currencySymbol}
+        taxRatePercent={generalSettings.taxEnabled ? generalSettings.taxRatePercent : 0}
         receiptBranding={slipBranding}
         currentUserName={currentUser.fullName}
+        autoPrintReceipt={generalSettings.autoPrintReceipt}
+        receiptPrintMinimum={generalSettings.receiptPrintMinimum}
+        receiptPrinterWidth={generalSettings.receiptPrinterWidth}
       />
 
       {/* Cashier Shift & Drawer Modal (BR-14) */}

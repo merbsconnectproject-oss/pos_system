@@ -158,7 +158,24 @@ public final class ReceiptLayout {
              * Amounts without any currency at all is the other failure: a slip
              * that says 310.00 and nothing else.
              */
-            String currency) {
+            String currency,
+            /**
+             * What the customer's agreed rate saved them, already inside the
+             * subtotal. Printed as a note rather than a deduction, because the
+             * arithmetic above it is already net of it. Null or zero: not shown.
+             */
+            BigDecimal customerSaving) {
+
+        /** A receipt with no customer saving to tell about. */
+        public Receipt(Branding branding, String documentTitle, String receiptNumber, String dateTime,
+                       String cashier, String terminal, String customer, String voidNotice,
+                       List<Item> items, BigDecimal subtotal, BigDecimal discount, BigDecimal tax,
+                       BigDecimal total, List<Tender> tenders, BigDecimal change, String footer,
+                       boolean reprint, String currency) {
+            this(branding, documentTitle, receiptNumber, dateTime, cashier, terminal, customer,
+                    voidNotice, items, subtotal, discount, tax, total, tenders, change, footer,
+                    reprint, currency, null);
+        }
     }
 
     /**
@@ -250,7 +267,8 @@ public final class ReceiptLayout {
     private static void details(List<Line> out, Receipt receipt, int columns) {
         labelled(out, "Receipt", receipt.receiptNumber(), columns);
         labelled(out, "Date", receipt.dateTime(), columns);
-        labelled(out, "Cashier", receipt.cashier(), columns);
+        // FR-SET: a shop may leave the cashier and till off its receipts.
+        if (present(receipt.cashier())) labelled(out, "Cashier", receipt.cashier(), columns);
         if (present(receipt.terminal())) labelled(out, "Till", receipt.terminal(), columns);
         if (present(receipt.customer())) labelled(out, "Customer", receipt.customer(), columns);
         out.add(rule(columns));
@@ -281,6 +299,11 @@ public final class ReceiptLayout {
         out.add(new Line(pad("TOTAL", amount(receipt.total(), receipt.currency()), columns),
                 Style.TOTAL, null));
         out.add(heavyRule(columns));
+        // Under the total, not among the deductions: the prices above already
+        // carry the rate, so this tells the customer rather than subtracts.
+        if (isNonZero(receipt.customerSaving())) {
+            money(out, "You saved", receipt.customerSaving(), columns, receipt.currency());
+        }
     }
 
     private static void tenders(List<Line> out, Receipt receipt, int columns) {

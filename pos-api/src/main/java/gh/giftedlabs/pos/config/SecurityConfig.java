@@ -163,7 +163,7 @@ public class SecurityConfig {
         CorsConfiguration config = new CorsConfiguration();
         config.setAllowedOrigins(origins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "X-Outlet-Key"));
+        config.setAllowedHeaders(List.of("Content-Type", "X-XSRF-TOKEN", "X-Outlet-Key", "X-POS-Background"));
         // Required for the session cookie to travel cross-origin at all.
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);

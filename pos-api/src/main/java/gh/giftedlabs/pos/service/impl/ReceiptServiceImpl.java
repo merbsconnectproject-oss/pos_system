@@ -51,10 +51,13 @@ public class ReceiptServiceImpl implements ReceiptService {
     private final TerminalRepository terminals;
     private final BusinessSettingsRepository settings;
     private final Clock clock;
+    private final gh.giftedlabs.pos.repository.OutletSettingsRepository outletSettings;
 
     public ReceiptServiceImpl(SaleService sales, gh.giftedlabs.pos.service.ReturnService returns,
                               OutletRepository outlets, TerminalRepository terminals,
-                              BusinessSettingsRepository settings, Clock clock) {
+                              BusinessSettingsRepository settings, Clock clock,
+                              gh.giftedlabs.pos.repository.OutletSettingsRepository outletSettings) {
+        this.outletSettings = outletSettings;
         this.sales = sales;
         this.returns = returns;
         this.outlets = outlets;
@@ -89,20 +92,21 @@ public class ReceiptServiceImpl implements ReceiptService {
                 "Sales Receipt",
                 sale.receiptNumber(),
                 STAMP.format(sale.createdAt().atZone(ZoneId.systemDefault())),
-                sale.cashierName(),
-                terminalLabel(sale.terminalId()),
+                showCashier(outlet, profile) ? sale.cashierName() : null,
+                showCashier(outlet, profile) ? terminalLabel(sale.terminalId()) : null,
                 sale.customerName(),
                 voidNotice(sale),
                 items,
                 major(sale.subtotal()),
                 major(sale.discountTotal()),
-                BigDecimal.ZERO,
+                major(sale.taxTotal()),
                 major(sale.total()),
                 tenders,
                 major(sale.changeDue()),
                 footer(outlet, profile),
                 reprint,
-                currency(profile));
+                currency(profile),
+                major(sale.customerSaving()));
 
         return view(receipt, width, sale.receiptNumber(), reprint);
     }
@@ -149,7 +153,7 @@ public class ReceiptServiceImpl implements ReceiptService {
                 "EXCHANGE".equals(credit.kind()) ? "Exchange Note" : "Credit Note",
                 credit.returnNumber(),
                 STAMP.format(credit.createdAt().atZone(ZoneId.systemDefault())),
-                credit.cashierName(),
+                showCashier(outlet, profile) ? credit.cashierName() : null,
                 null,
                 credit.customerName(),
                 null,
@@ -184,8 +188,8 @@ public class ReceiptServiceImpl implements ReceiptService {
                 "Sales Receipt",
                 "%s-01-000000".formatted(outlet == null ? "XXX" : outlet.getCode()),
                 STAMP.format(clock.instant().atZone(ZoneId.systemDefault())),
-                actor.username(),
-                "TILL-01",
+                showCashier(outlet, profile) ? actor.username() : null,
+                showCashier(outlet, profile) ? "TILL-01" : null,
                 "Sample Customer",
                 null,
                 List.of(
@@ -243,7 +247,7 @@ public class ReceiptServiceImpl implements ReceiptService {
                 addressLine(outlet, profile),
                 phoneLine(outlet, profile),
                 taxLine(profile),
-                logo(profile, width));
+                logo(outlet, profile, width));
     }
 
     /** The business, which owns the branches. */
@@ -290,7 +294,12 @@ public class ReceiptServiceImpl implements ReceiptService {
      * <p>Converted per width because 58mm has two thirds of the dots: one bitmap
      * sized for the wide roll would run off the narrow one.
      */
-    private ReceiptLayout.Logo logo(BusinessSettings profile, ReceiptWidth width) {
+    private ReceiptLayout.Logo logo(Outlet outlet, BusinessSettings profile, ReceiptWidth width) {
+        // FR-OUT-02: the outlet's own logo where it has one.
+        if (outlet != null && outlet.getLogoBytes() != null) {
+            var own = ReceiptLogo.from(outlet.getLogoBytes(), width);
+            if (own.isPresent()) return own.get();
+        }
         return profile == null ? null
                 : ReceiptLogo.from(profile.getLogoBytes(), width).orElse(null);
     }
@@ -311,9 +320,30 @@ public class ReceiptServiceImpl implements ReceiptService {
                 .orElse(null);
     }
 
-    /** The branch's own returns policy where it has one, else the business's. */
+    /**
+     * The branch's own returns policy where it has one; then the receipt
+     * settings head office set for that outlet; else the business's.
+     */
+    /**
+     * Whether the cashier and till go on the slip: the outlet's own receipt
+     * settings where head office set them, else the business's.
+     */
+    private boolean showCashier(Outlet outlet, BusinessSettings profile) {
+        if (outlet != null) {
+            var own = outletSettings.findById(outlet.getId())
+                    .filter(gh.giftedlabs.pos.entity.OutletSettings::isReceiptsCustom);
+            if (own.isPresent()) return Boolean.TRUE.equals(own.get().getShowCashierOnReceipt());
+        }
+        return profile == null || profile.isShowCashierOnReceipt();
+    }
+
     private String footer(Outlet outlet, BusinessSettings profile) {
         if (outlet != null && present(outlet.getReceiptFooter())) return outlet.getReceiptFooter();
+        if (outlet != null) {
+            var own = outletSettings.findById(outlet.getId())
+                    .filter(gh.giftedlabs.pos.entity.OutletSettings::isReceiptsCustom);
+            if (own.isPresent()) return own.get().getReceiptFooterPolicy();
+        }
         return profile == null ? null : profile.getReceiptFooterPolicy();
     }
 

@@ -55,7 +55,7 @@ public class ExportServiceImpl implements ExportService {
      */
     private static final List<String> ACCOUNTING = List.of(
             "sale", "sale_item", "payment", "sale_return", "sale_return_item",
-            "expense", "goods_receipt", "goods_receipt_line",
+            "expense", "goods_receipt", "goods_receipt_line", "supplier_payment",
             "installment_plan", "installment_schedule_item",
             "cash_movement", "shift", "outlet", "app_user", "customer", "supplier", "product");
 

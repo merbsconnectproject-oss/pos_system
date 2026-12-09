@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Makes this computer the business's head office again, from the owner's
+# recovery kit and the latest off-site backup.
+#
+#   sudo radiance-pos-recover /path/to/Business-head-office.radiance-recovery
+#
+# Replaces this computer's cloud keys and backup key with head office's,
+# downloads head office's newest off-site backup, and restores it — so the
+# owner's staff, products, history and branches come back as they were. A
+# safety copy of this computer's database is taken first, and the restore is
+# one transaction: if it fails, nothing changed.
+set -euo pipefail
+
+ENV_FILE=/etc/radiance-pos/pos.env
+STATE_DIR=/var/lib/radiance-pos
+JAVA=/opt/radiance-pos/runtime/bin/java
+JAR=/opt/radiance-pos/radiance-pos.jar
+HEALTH_URL=http://127.0.0.1:8080/actuator/health
+
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+  echo "Run this as administrator: sudo radiance-pos-recover KIT" >&2
+  exit 1
+fi
+KIT=${1:-}
+if [[ -z "$KIT" || ! -f "$KIT" ]]; then
+  echo "Usage: sudo radiance-pos-recover /path/to/Business-head-office.radiance-recovery" >&2
+  exit 2
+fi
+[[ -f "$ENV_FILE" ]] || { echo "Radiance POS is not installed correctly: $ENV_FILE is missing." >&2; exit 1; }
+
+quote_env() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
+WORK=$(mktemp -d /root/radiance-recovery.XXXXXX)
+chmod 700 "$WORK"
+cleanup() {
+  unset RADIANCE_KIT_PASSPHRASE PASSPHRASE
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# The tool inside the installed application; see RecoverHeadOffice.java.
+# Exit 3: passphrase wrong or kit damaged. Exit 4: no backup head office's key opens.
+tool() {
+  RADIANCE_KIT_PASSPHRASE="$PASSPHRASE" "$JAVA" -cp "$JAR" \
+    -Dloader.main=gh.giftedlabs.pos.recovery.RecoverHeadOffice \
+    org.springframework.boot.loader.launch.PropertiesLauncher "$@"
+}
+
+read -r -s -p "Recovery kit passphrase: " PASSPHRASE
+echo
+set +e
+tool open "$KIT" "$WORK/kit.values"
+status=$?
+set -e
+[[ $status -eq 0 ]] || exit "$status"
+
+declare -A KITV
+while IFS= read -r line; do
+  [[ "$line" == *=* ]] && KITV["${line%%=*}"]="${line#*=}"
+done < "$WORK/kit.values"
+
+echo
+echo "This makes this computer ${KITV[BUSINESS_NAME]}'s head office, ${KITV[OUTLET_NAME]} (${KITV[OUTLET_CODE]})."
+echo "Everything in this computer's Radiance POS database is replaced by head office's newest cloud backup."
+echo "A safety copy is kept first. Do not switch the old head office computer on again afterwards:"
+echo "two head offices would publish over each other."
+read -r -p "Type RECOVER to continue: " CONFIRM
+[[ "$CONFIRM" == "RECOVER" ]] || { echo "Stopped. Nothing was changed."; exit 1; }
+
+echo "Finding head office's newest backup..."
+set +e
+BACKUP=$(tool fetch "$KIT" "$WORK/head-office.dump")
+status=$?
+set -e
+if [[ $status -ne 0 ]]; then
+  echo "Nothing was changed." >&2
+  exit "$status"
+fi
+BACKUP=$(printf '%s\n' "$BACKUP" | tail -n 1)
+echo "Restoring $BACKUP"
+
+DB_PASSWORD=$(sed -n 's/^DB_PASSWORD="\(.*\)"$/\1/p' "$ENV_FILE")
+[[ -n "$DB_PASSWORD" ]] || { echo "The database password is missing from $ENV_FILE." >&2; exit 1; }
+
+mkdir -p "$STATE_DIR/backups"
+SAFETY="$STATE_DIR/backups/pre-recovery-$(date -u +%Y%m%d-%H%M%S).dump"
+systemctl stop radiance-pos.service || true
+restart_on_failure() { systemctl start radiance-pos.service || true; }
+trap 'restart_on_failure; cleanup' ERR
+
+runuser -u postgres -- pg_dump --format=custom pos_system > "$SAFETY"
+chown radiance-pos:radiance-pos "$SAFETY"
+chmod 600 "$SAFETY"
+
+# As PostgreSQL's administrator, creating everything as the application's own
+# role: the backup was made by head office's database account, which may have a
+# different name (giftedlabs on Windows). One transaction, so a failure leaves
+# this computer's database as it was. Read from standard input so the dump never
+# has to be readable by the postgres account.
+runuser -u postgres -- pg_restore --dbname=pos_system --clean --if-exists --no-owner --no-privileges \
+  --role=radiance_pos --single-transaction < "$WORK/head-office.dump"
+
+temporary=$(mktemp /etc/radiance-pos/pos.env.XXXXXX)
+cat >"$temporary" <<EOF
+SPRING_PROFILES_ACTIVE=counter
+JDBC_DATABASE_URL="jdbc:postgresql://127.0.0.1:5432/pos_system"
+DB_USERNAME="radiance_pos"
+DB_PASSWORD=$(quote_env "$DB_PASSWORD")
+PORT=8080
+POS_BIND_ADDRESS="127.0.0.1"
+POS_PRINTER_NAME="POS-80"
+OUTLET_CODE=$(quote_env "${KITV[OUTLET_CODE]}")
+TERMINAL_CODE=$(quote_env "${KITV[TERMINAL_CODE]}")
+POS_BACKUP_DIRECTORY="/var/lib/radiance-pos/backups"
+POS_BOOTSTRAP_ADMIN_ENABLED=false
+POS_BACKUP_ENCRYPTION_KEY=$(quote_env "${KITV[BACKUP_ENCRYPTION_KEY]}")
+POS_SYNC_ENCRYPTION_KEY=$(quote_env "${KITV[SYNC_ENCRYPTION_KEY]}")
+POS_BACKUP_OFFSITE_ENDPOINT=$(quote_env "${KITV[OFFSITE_ENDPOINT]}")
+POS_BACKUP_OFFSITE_BUCKET=$(quote_env "${KITV[OFFSITE_BUCKET]}")
+POS_BACKUP_OFFSITE_ACCESS_KEY_ID=$(quote_env "${KITV[OFFSITE_ACCESS_KEY_ID]}")
+POS_BACKUP_OFFSITE_SECRET_ACCESS_KEY=$(quote_env "${KITV[OFFSITE_SECRET_ACCESS_KEY]}")
+POS_BACKUP_OFFSITE_REGION=$(quote_env "${KITV[OFFSITE_REGION]}")
+POS_BACKUP_OFFSITE_PREFIX=$(quote_env "${KITV[OFFSITE_PREFIX]}")
+EOF
+chown root:radiance-pos "$temporary"
+chmod 640 "$temporary"
+mv -f "$temporary" "$ENV_FILE"
+
+systemctl daemon-reload
+systemctl enable radiance-pos.service >/dev/null
+systemctl start radiance-pos.service
+trap cleanup ERR
+
+echo "Starting Radiance POS..."
+healthy=false
+for _ in $(seq 1 120); do
+  if curl --silent --fail "$HEALTH_URL" >/dev/null; then healthy=true; break; fi
+  sleep 1
+done
+if [[ "$healthy" != true ]]; then
+  echo "The backup was restored, but Radiance POS did not start. Run: sudo radiance-pos-diagnostics" >&2
+  exit 1
+fi
+install -o radiance-pos -g radiance-pos -m 600 /dev/null "$STATE_DIR/.configured"
+
+echo
+echo "This computer is head office again, restored from $BACKUP."
+echo "Sign in with the owner's usual username and password. Branches carry on syncing with it."
+echo "Safety copy of what was here before: $SAFETY"
+echo "Put the recovery kit back somewhere safe and offline."

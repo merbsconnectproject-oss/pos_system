@@ -24,7 +24,7 @@ public record ReturnRequest(
         String kind,
 
         @NotEmpty(message = "Choose at least one item to return")
-        @Valid List<Line> items,
+        List<@Valid Line> items,
 
         /**
          * How the money goes back. Null for an even exchange, where none does.

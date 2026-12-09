@@ -106,6 +106,27 @@ class SessionGuardFilterTest {
         }
     }
 
+    @Nested @DisplayName("the screen's own polling")
+    class Background {
+        @Test @DisplayName("does not count as somebody at the till")
+        void doesNotKeepTheSessionAlive() throws Exception {
+            Instant earlier = now.minus(Duration.ofMinutes(5));
+            request.getSession().setAttribute(SessionServiceImpl.LAST_ACTIVITY, earlier);
+            request.setRequestURI("/api/auth/session");
+            request.addHeader(SessionGuardFilter.BACKGROUND_HEADER, "1");
+            filter.doFilter(request, response, chain);
+            verify(chain).doFilter(request, response);
+            assertEquals(earlier, request.getSession().getAttribute(SessionServiceImpl.LAST_ACTIVITY));
+        }
+
+        @Test @DisplayName("while a real request does")
+        void aRealRequestDoes() throws Exception {
+            request.getSession().setAttribute(SessionServiceImpl.LAST_ACTIVITY, now.minus(Duration.ofMinutes(5)));
+            filter.doFilter(request, response, chain);
+            assertEquals(now, request.getSession().getAttribute(SessionServiceImpl.LAST_ACTIVITY));
+        }
+    }
+
     @Nested @DisplayName("locked screen permits only recovery routes")
     class Locked {
         @Test void unlockRoutePassesThrough() throws Exception {

@@ -5,6 +5,12 @@ import gh.giftedlabs.pos.entity.BackupRun;
 import gh.giftedlabs.pos.rules.Permission;
 import gh.giftedlabs.pos.security.PosPrincipal;
 import gh.giftedlabs.pos.service.BackupService;
+import gh.giftedlabs.pos.service.RecoveryKitService;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -21,9 +27,11 @@ import org.springframework.web.bind.annotation.*;
 public class BackupController {
 
     private final BackupService backups;
+    private final RecoveryKitService recoveryKits;
 
-    public BackupController(BackupService backups) {
+    public BackupController(BackupService backups, RecoveryKitService recoveryKits) {
         this.backups = backups;
+        this.recoveryKits = recoveryKits;
     }
 
     @GetMapping
@@ -44,5 +52,29 @@ public class BackupController {
     @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
     public BackupView runNow(@AuthenticationPrincipal PosPrincipal actor) {
         return backups.run(BackupRun.Kind.MANUAL, actor.userId());
+    }
+
+    /**
+     * The head office recovery kit, sealed with the passphrase in the body.
+     *
+     * <p>A POST, so the passphrase and password never sit in a URL or a log.
+     */
+    @PostMapping("/recovery-kit")
+    @gh.giftedlabs.pos.config.HeadOfficeOnly("Making a recovery kit")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
+    public ResponseEntity<byte[]> recoveryKit(@RequestBody RecoveryKitRequest body,
+                                              @AuthenticationPrincipal PosPrincipal actor,
+                                              HttpServletRequest request) {
+        RecoveryKitService.Issued kit = recoveryKits.issue(body.passphrase(), body.currentPassword(), actor,
+                request.getRemoteAddr());
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename(kit.filename()).build().toString())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .body(kit.body());
+    }
+
+    public record RecoveryKitRequest(String passphrase, String currentPassword) {
     }
 }

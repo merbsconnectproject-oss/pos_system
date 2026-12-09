@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { csrfHeader, request } from './apiClient';
 import { filenameFrom, messageFromFailure, saveBlob } from './fileDownload';
 
@@ -18,7 +19,26 @@ export interface SyncStatus {
   lastPushedAt: string | null;
   lastSequence: number;
   configPulledAt: string | null;
+  /** Head office, or a branch that takes its settings from head office. */
+  role: DeploymentRole;
+  /** When head office last published the settings this branch runs on. */
+  configPublishedAt: string | null;
   summary: string;
+}
+
+export type DeploymentRole = 'HEAD_OFFICE' | 'BRANCH';
+
+/** One branch as head office sees it: how current it is in each direction. */
+export interface SyncBranch {
+  outletId: string;
+  code: string;
+  name: string;
+  /** When head office last published this branch's settings. */
+  settingsPublishedAt: string | null;
+  /** The publication the branch says it is running on. */
+  settingsAppliedAt: string | null;
+  /** When this branch's trading last arrived here. */
+  lastReceivedAt: string | null;
 }
 
 export interface SyncTransfer {
@@ -40,6 +60,12 @@ export interface SyncConfiguration {
 
 export const syncApi = {
   status: () => request<SyncStatus>('/api/sync/status'),
+
+  /** Whether this computer is head office or a branch. Any signed-in user. */
+  role: () => request<{ role: DeploymentRole }>('/api/sync/role'),
+
+  /** Head office: every branch and how current it is. */
+  branches: () => request<SyncBranch[]>('/api/sync/branches'),
 
   /** Owner: write one outlet's configuration to the bucket. */
   publishConfiguration: (outletId: string) =>
@@ -101,4 +127,31 @@ export const staleness = (at: string | null): string => {
   if (hours < 24) return `${hours} hr ${minutes % 60} min ago`;
   const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? '' : 's'} ago`;
+};
+
+/**
+ * Is this computer a branch?
+ *
+ * A branch takes its products, staff and business settings from head office,
+ * so the controls that change them are hidden here — the server refuses them
+ * anyway, and a button that only ever answers "no" is worse than none.
+ *
+ * Asked once per page load. Until the answer arrives, and if it cannot be had,
+ * this says head office: the server is the guard, and hiding the catalogue from
+ * an owner because a request failed would be the worse mistake.
+ */
+let roleRequest: Promise<DeploymentRole> | null = null;
+
+export const useIsBranch = (): boolean => {
+  const [role, setRole] = useState<DeploymentRole>('HEAD_OFFICE');
+  useEffect(() => {
+    let live = true;
+    roleRequest ??= syncApi.role().then((answer) => answer.role).catch(() => {
+      roleRequest = null;
+      return 'HEAD_OFFICE' as DeploymentRole;
+    });
+    void roleRequest.then((answer) => { if (live) setRole(answer); });
+    return () => { live = false; };
+  }, []);
+  return role === 'BRANCH';
 };

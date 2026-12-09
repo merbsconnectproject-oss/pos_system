@@ -35,7 +35,7 @@ public record SaleRequest(
         @Size(max = 40) String customerPhone,
 
         @NotEmpty(message = "A sale needs at least one line")
-        @Valid List<Line> items,
+        List<@Valid Line> items,
 
         /**
          * FR-POS-10: a concession off the whole cart, as a percentage.
@@ -63,7 +63,7 @@ public record SaleRequest(
         String cartDiscountApprovalPin,
 
         @NotEmpty(message = "A sale needs at least one payment")
-        @Valid List<PaymentLine> payments) {
+        List<@Valid PaymentLine> payments) {
 
     /** Back-compat: a sale with no cart-discount approval PIN. */
     public SaleRequest(UUID id, UUID outletId, UUID terminalId, UUID customerId, String customerName,

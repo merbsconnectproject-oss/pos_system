@@ -145,15 +145,16 @@ class OutletEnrollmentTest {
     }
 
     @Test
-    @DisplayName("refuses before the outlet has been published")
-    void refusesWhenNothingHasBeenPublished() {
-        // Caught here, on the owner's computer, rather than at a counter where
-        // the operator has no way to publish.
-        ResponseStatusException refusal = assertThrows(ResponseStatusException.class,
-                () -> sync.issueEnrollment(outletId, owner, "127.0.0.1"));
+    @DisplayName("publishes the outlet first when it never has been, so the counter has something to pull")
+    void publishesWhenNothingHasBeenPublished() {
+        // Once a refusal reading "publish first" — a step the owner had to know
+        // about. The counter's first act is to pull, so the file must not leave
+        // the room without a configuration behind it.
+        assertFalse(bucket.objects.containsKey("config/" + code + ".json"));
 
-        assertTrue(refusal.getReason().contains("Publish"), refusal.getReason());
-        assertTrue(refusal.getReason().contains(code), refusal.getReason());
+        sync.issueEnrollment(outletId, owner, "127.0.0.1");
+
+        assertTrue(bucket.objects.containsKey("config/" + code + ".json"), bucket.objects.keySet().toString());
     }
 
     @Test

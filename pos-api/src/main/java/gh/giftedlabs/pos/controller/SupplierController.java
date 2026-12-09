@@ -75,6 +75,30 @@ public class SupplierController {
         return suppliers.setActive(id, value, actor, clientIp(request));
     }
 
+    /** What has been paid to this supplier — the other half of what is owed. */
+    @GetMapping("/suppliers/{id}/payments")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.STOCK_VIEW + "')")
+    public List<SupplierPaymentView> payments(@PathVariable UUID id) {
+        return suppliers.payments(id);
+    }
+
+    @PostMapping("/suppliers/{id}/payments")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SUPPLIER_MANAGE + "')")
+    public SupplierPaymentView recordPayment(@PathVariable UUID id, @Valid @RequestBody SupplierPaymentRequest body,
+                                             @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
+        if (body.outletId() != null) outletAccess.assertVisible(body.outletId());
+        return suppliers.recordPayment(id, body, actor, clientIp(request));
+    }
+
+    @PostMapping("/suppliers/{id}/payments/{paymentId}/void")
+    @PreAuthorize("hasAuthority('" + Permission.Codes.SUPPLIER_MANAGE + "')")
+    public SupplierPaymentView voidPayment(@PathVariable UUID id, @PathVariable UUID paymentId,
+                                           @Valid @RequestBody VoidReasonRequest body,
+                                           @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
+        return suppliers.voidPayment(id, paymentId, body.reason(), actor, clientIp(request));
+    }
+
     /** FR-SUP-07. */
     @GetMapping("/suppliers/{id}/receipts")
     @PreAuthorize("hasAuthority('" + Permission.Codes.STOCK_VIEW + "')")

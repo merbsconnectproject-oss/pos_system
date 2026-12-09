@@ -45,7 +45,29 @@ public final class SyncView {
             Instant lastPushedAt,
             long lastSequence,
             Instant configPulledAt,
-            String summary) {
+            String summary,
+            /** HEAD_OFFICE or BRANCH — which controls this computer should show. */
+            String role,
+            /** On a branch, when head office published the configuration it is running. */
+            Instant configPublishedAt) {
+    }
+
+    /**
+     * One branch, as head office sees it.
+     *
+     * @param settingsPublishedAt when head office last published to it
+     * @param settingsAppliedAt   the publication the branch says it is running,
+     *                            from the audit entry its own pull wrote and its
+     *                            push carried here; null until one arrives
+     * @param lastReceivedAt      when its latest batch of trading was brought in
+     */
+    public record Branch(
+            java.util.UUID outletId,
+            String code,
+            String name,
+            Instant settingsPublishedAt,
+            Instant settingsAppliedAt,
+            Instant lastReceivedAt) {
     }
 
     /** What the owner published, and what a shop received. */

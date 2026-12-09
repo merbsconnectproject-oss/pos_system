@@ -189,6 +189,32 @@ class SettingsControllerTest {
         }
 
         @Test
+        @DisplayName("the receipt print minimum is kept, and a negative one refused")
+        void receiptPrintMinimum() throws Exception {
+            Map<String, Object> body = defaults();
+            body.put("receiptPrintMinimumPesewas", 5_000L);
+
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.receiptPrintMinimumPesewas").value(5000));
+
+            body.put("receiptPrintMinimumPesewas", -1L);
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isBadRequest());
+
+            // Left out, as an older till sends it: print every sale.
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(defaults())))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.receiptPrintMinimumPesewas").value(0));
+        }
+
+        @Test
         @DisplayName("FR-SET-03 · typography only accepts the safe font allowlist")
         void fontMustBeSafe() throws Exception {
             Map<String, Object> body = defaults();
@@ -566,4 +592,268 @@ class SettingsControllerTest {
                     .cookie(new Cookie("XSRF-TOKEN", csrfToken));
         }
     }
+
+    /**
+     * Head office sets an outlet apart a section at a time. What is worth
+     * proving is that the rules read the outlet's value, not that it saves.
+     */
+    @Nested
+    @DisplayName("an outlet's own settings")
+    class PerOutlet {
+
+        @Autowired gh.giftedlabs.pos.service.SettingsService settingsService;
+
+        private Map<String, Object> ownTax(String rate) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("receipts", null);
+            body.put("approvals", Map.of("idleLockMinutes", 5, "adjustmentApprovalPesewas", 1_000L,
+                    "cashVariancePesewas", 700L, "enforceFloorPriceApproval", true,
+                    "enforceVoidApproval", true, "enforceBlindShiftCount", false));
+            body.put("tax", Map.of("taxEnabled", true, "taxRatePercent", rate));
+            body.put("sync", null);
+            return body;
+        }
+
+        @Test
+        @DisplayName("a section set for one outlet is what that outlet runs on, and only that outlet")
+        void outletRunsOnItsOwn() throws Exception {
+            UUID other = outlets.save(new Outlet("Q" + run.substring(0, 5), "Other Branch " + run)).getId();
+
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings/outlets/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(ownTax("12.5"))))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.taxCustom").value(true))
+                    .andExpect(jsonPath("$.approvalsCustom").value(true))
+                    .andExpect(jsonPath("$.receiptsCustom").value(false))
+                    .andExpect(jsonPath("$.effective.taxRatePercent").value(12.5));
+
+            mvc.perform(signIn(cashierName).authorise(get("/api/settings").param("outletId", outletId.toString())))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.taxEnabled").value(true))
+                    .andExpect(jsonPath("$.taxRatePercent").value(12.5))
+                    .andExpect(jsonPath("$.thresholds.cashVariancePesewas").value(700));
+            mvc.perform(signIn(cashierName).authorise(get("/api/settings").param("outletId", other.toString())))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.taxEnabled").value(false));
+
+            // The rules, not just the screen.
+            Assertions.assertEquals(0, new java.math.BigDecimal("12.5").compareTo(settingsService.salesTaxRate(outletId)));
+            Assertions.assertEquals(0, java.math.BigDecimal.ZERO.compareTo(settingsService.salesTaxRate(other)));
+            Assertions.assertEquals(700L, settingsService.cashVarianceThreshold(outletId));
+            Assertions.assertEquals(1_000L, settingsService.adjustmentApprovalThreshold(outletId));
+            // The server's idle lock follows the outlet too, not only the till's.
+            Assertions.assertEquals(java.time.Duration.ofMinutes(5), settingsService.idleTimeout(outletId));
+            Assertions.assertEquals(settingsService.idleTimeout(), settingsService.idleTimeout(other));
+        }
+
+        @Test
+        @DisplayName("a section sent back as null returns the outlet to the default")
+        void backToDefault() throws Exception {
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings/outlets/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(ownTax("12.5"))))
+                    .andExpect(status().isOk());
+
+            Map<String, Object> none = new LinkedHashMap<>();
+            none.put("receipts", null);
+            none.put("approvals", null);
+            none.put("tax", null);
+            none.put("sync", null);
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings/outlets/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(none)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.taxCustom").value(false))
+                    .andExpect(jsonPath("$.effective.taxEnabled").value(false));
+            Assertions.assertEquals(0, java.math.BigDecimal.ZERO.compareTo(settingsService.salesTaxRate(outletId)));
+        }
+
+        @Test
+        @DisplayName("an outlet's receipt settings carry its own paper width and print minimum")
+        void ownReceipts() throws Exception {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("receipts", Map.of("receiptPrinterWidth", "58mm", "autoPrintReceipt", true,
+                    "receiptPrintMinimumPesewas", 2_000L, "showCashierOnReceipt", false,
+                    "receiptHeaderMessage", "Branch promo", "receiptFooterPolicy", "No returns after 7 days"));
+            body.put("approvals", null);
+            body.put("tax", null);
+            body.put("sync", null);
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings/outlets/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.effective.receiptPrinterWidth").value("58mm"))
+                    .andExpect(jsonPath("$.effective.receiptPrintMinimumPesewas").value(2000));
+            Assertions.assertEquals("No returns after 7 days", settingsService.receiptFooterPolicy(outletId));
+        }
+
+        @Test
+        @DisplayName("half a section is refused rather than read from nowhere")
+        void incompleteSectionRefused() throws Exception {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("tax", Map.of("taxEnabled", true));
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings/outlets/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        @DisplayName("a cashier cannot set an outlet's settings")
+        void cashierCannot() throws Exception {
+            mvc.perform(signIn(cashierName).authorise(put("/api/settings/outlets/" + outletId))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(ownTax("5"))))
+                    .andExpect(status().isForbidden());
+        }
+
+        @Test
+        @DisplayName("an outlet's own logo is stored, served, and can be taken off again — FR-OUT-02")
+        void outletLogo() throws Exception {
+            byte[] png = java.util.Base64.getDecoder().decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/AF+AaMAAAAASUVORK5CYII=");
+            Session session = signIn(ownerName);
+            String path = "/api/settings/outlets/" + outletId + "/logo";
+            try {
+                mvc.perform(multipart(path)
+                                .file(new MockMultipartFile("file", "logo.png", "image/png", png))
+                                .session(session.http())
+                                .header("X-XSRF-TOKEN", session.csrfToken())
+                                .cookie(new Cookie("XSRF-TOKEN", session.csrfToken())))
+                        .andExpect(status().isNoContent());
+
+                mvc.perform(session.authorise(get(path)))
+                        .andExpect(status().isOk())
+                        .andExpect(header().string("Content-Type", "image/png"));
+                Assertions.assertTrue(settingsService.outletLogo(outletId).isPresent());
+
+                // Not an image: refused, whatever it calls itself.
+                mvc.perform(multipart(path)
+                                .file(new MockMultipartFile("file", "x.html", "text/html", "<b>".getBytes()))
+                                .session(session.http())
+                                .header("X-XSRF-TOKEN", session.csrfToken())
+                                .cookie(new Cookie("XSRF-TOKEN", session.csrfToken())))
+                        .andExpect(status().isUnsupportedMediaType());
+            } finally {
+                mvc.perform(session.authorise(delete(path))).andExpect(status().isNoContent());
+            }
+            mvc.perform(session.authorise(get(path))).andExpect(status().isNotFound());
+        }
+    }
+
+    /**
+     * A branch receives the business settings, products and staff from head
+     * office, so a change to them there would be undone by the next pull. The
+     * till's own settings stay its own.
+     */
+    @Nested
+    @DisplayName("on a branch computer")
+    class OnABranch {
+
+        @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+        @BeforeEach
+        void becomeBranch() {
+            jdbc.execute("alter table audit_log disable trigger audit_log_no_update");
+            try {
+                jdbc.update("delete from audit_log where action = 'CONFIG_PUBLISHED'");
+            } finally {
+                jdbc.execute("alter table audit_log enable trigger audit_log_no_update");
+            }
+            jdbc.update("insert into audit_log (action, entity_type) values ('CONFIG_PULLED', 'outlet')");
+        }
+
+        /** Before the outer restore, which saves as head office would. */
+        @AfterEach
+        void backToHeadOffice() {
+            jdbc.update("insert into audit_log (action, entity_type) values ('CONFIG_PUBLISHED', 'outlet')");
+        }
+
+        @Test
+        @DisplayName("FR-SET-01 · the tax rate is head office's, and a branch is told so")
+        void refusesHeadOfficeSettings() throws Exception {
+            Map<String, Object> body = defaults();
+            body.put("taxEnabled", true);
+            body.put("taxRatePercent", "15");
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("tax")));
+        }
+
+        @Test
+        @DisplayName("the till's own receipt paper still saves on a branch")
+        void keepsTillSettings() throws Exception {
+            Map<String, Object> body = defaults();
+            body.put("receiptPrinterWidth", "58mm");
+            mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.receiptPrinterWidth").value("58mm"));
+        }
+
+        @Test
+        @DisplayName("once head office sends receipt settings, a shop keeps its own only by overriding")
+        void receiptOverride() throws Exception {
+            jdbc.update("update business_settings set published_receipts = cast(? as jsonb)", """
+                    {"receiptPrinterWidth":"80mm","autoPrintReceipt":true,"receiptPrintMinimumPesewas":1500,
+                     "showCashierOnReceipt":true,"receiptHeaderMessage":"From head office",
+                     "receiptFooterPolicy":"Head office policy"}""");
+            try {
+                Map<String, Object> body = defaults();
+                body.put("receiptPrinterWidth", "58mm");
+                mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsString(body)))
+                        .andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.message").value(
+                                org.hamcrest.Matchers.containsString("Override on this shop")));
+
+                body.put("receiptsLocalOverride", true);
+                mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsString(body)))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.receiptsLocalOverride").value(true))
+                        .andExpect(jsonPath("$.receiptsFromHeadOffice").value(true))
+                        .andExpect(jsonPath("$.receiptPrinterWidth").value("58mm"));
+
+                // Off again: head office's, whatever the form still holds.
+                body.put("receiptsLocalOverride", false);
+                mvc.perform(signIn(ownerName).authorise(put("/api/settings"))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsString(body)))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.receiptsLocalOverride").value(false))
+                        .andExpect(jsonPath("$.receiptPrinterWidth").value("80mm"))
+                        .andExpect(jsonPath("$.receiptPrintMinimumPesewas").value(1500))
+                        .andExpect(jsonPath("$.receiptHeaderMessage").value("From head office"));
+            } finally {
+                jdbc.update("update business_settings set published_receipts = null, receipts_local_override = false");
+            }
+        }
+
+        @Test
+        @DisplayName("FR-USER-02 · what a role may do is set at head office, and a branch is told so")
+        void refusesRoleChanges() throws Exception {
+            mvc.perform(signIn(ownerName).authorise(put("/api/roles/cashier/permissions"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"permissions\": []}"))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.message").value(
+                            org.hamcrest.Matchers.containsString("done at head office")));
+        }
+
+        @Test
+        @DisplayName("the computer says it is a branch, to anybody signed in")
+        void saysItIsABranch() throws Exception {
+            mvc.perform(signIn(cashierName).authorise(get("/api/sync/role")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.role").value("BRANCH"));
+        }
+    }
+
 }

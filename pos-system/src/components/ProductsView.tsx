@@ -52,6 +52,7 @@ import { ProductBarcodeModal, ProductBarcodeSvg } from './ProductBarcodeModal';
 import { ProductPricingModal } from './ProductPricingModal';
 import { TablePagination } from './TablePagination';
 import { ProductCategoryVisual } from './ProductCategoryVisual';
+import { useIsBranch } from '../syncApi';
 
 type ProductMode = 'list' | 'import' | 'setup' | 'bulk-price';
 type ImportStep = 'upload' | 'mapping' | 'validation' | 'preview' | 'result';
@@ -144,9 +145,15 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   permissions,
 }) => {
   const canViewCost = permissions.has('price.view_cost');
+  // Products follow permissions wherever they are changed: a branch's goes up
+  // to head office with Cloud Sync and on to the other branches from there.
+  // Renaming a shared brand or category list is head office's, since the lists
+  // are matched by name between computers.
+  const isBranch = useIsBranch();
   const canCreateProduct = permissions.has('product.create');
   const canEditProduct = permissions.has('product.edit');
   const canImportProducts = permissions.has('product.import');
+  const canEditLists = canEditProduct && !isBranch;
   const canEditPrices = permissions.has('price.edit');
   const canReceiveStock = permissions.has('stock.receive');
   const canAdjustStock = permissions.has('stock.adjust');
@@ -273,7 +280,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   useEffect(() => {
     const modeAllowed = activeMode === 'list'
       || (activeMode === 'import' && canImportProducts)
-      || (activeMode === 'setup' && canEditProduct)
+      || (activeMode === 'setup' && canEditLists)
       || (activeMode === 'bulk-price' && canEditPrices);
     if (!modeAllowed) setActiveMode('list');
 
@@ -284,13 +291,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         setEditingProduct(null);
       }
     }
-    if (!canEditProduct) setSetupModal(null);
+    if (!canEditLists) setSetupModal(null);
   }, [
     activeMode,
     addModalOpen,
     editingProduct,
     canCreateProduct,
     canEditProduct,
+    canEditLists,
     canImportProducts,
     canEditPrices,
   ]);
@@ -1115,7 +1123,9 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             <p className="text-sm text-slate-500 mt-1">
               {canCreateProduct || canImportProducts
                 ? 'Import a catalogue or add the first product manually.'
-                : 'No products have been configured for this catalogue.'}
+                : isBranch
+                  ? 'Products come from head office and arrive with the next Cloud Sync.'
+                  : 'No products have been configured for this catalogue.'}
             </p>
           </div>
         )}
@@ -1163,7 +1173,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         {([
           ['list', 'Products', true],
           ['import', 'Import', canImportProducts],
-          ['setup', 'Setup', canEditProduct],
+          ['setup', 'Setup', canEditLists],
           ['bulk-price', 'Bulk Price', canEditPrices],
         ] as const).filter(([, , allowed]) => allowed).map(([value, label]) => (
           <button
@@ -1182,7 +1192,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       </div>
 
       {activeMode === 'list' && renderList()}
-      {activeMode === 'setup' && canEditProduct && renderSetup()}
+      {activeMode === 'setup' && canEditLists && renderSetup()}
       {activeMode === 'import' && canImportProducts && renderImport()}
       {activeMode === 'import' && canReceiveStock && onOpeningStock && (
         <OpeningStockPanel

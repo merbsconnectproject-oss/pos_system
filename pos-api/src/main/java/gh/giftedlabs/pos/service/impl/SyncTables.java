@@ -131,6 +131,9 @@ final class SyncTables {
     /** Rows the shop owns and the owner only ever reads. */
     static final List<Spec> UP = List.of(
             // Reference the shop may create locally, before anything points at it.
+            // First: every shift names its till, and a branch's tills exist only
+            // at the branch until they arrive here (V42).
+            new Spec("terminal", "id", true, "synced_at is null", STAMP),
             new Spec("customer", "id", true, "synced_at is null", STAMP),
 
             new Spec("shift", "id", true,
@@ -160,6 +163,8 @@ final class SyncTables {
             // receipt and order pushed up fails its foreign key at the owner,
             // silently, and the owner sees one shop's purchasing at most.
             new Spec("supplier", "id", true, "synced_at is null", STAMP),
+            // Upserted so a void after the first push replaces the copy above.
+            new Spec("supplier_payment", "id", true, "synced_at is null", STAMP),
 
             new Spec("purchase_order", "id", true,
                     "status <> 'DRAFT' and synced_at is null", STAMP),
@@ -185,7 +190,10 @@ final class SyncTables {
             // Mutable: the level moves with every sale, so a later copy wins.
             // Safe because the shop is the only writer of its own outlet's rows.
             new Spec("stock_level", "product_id, outlet_id", true, "synced_at is null", STAMP),
-            new Spec("product_outlet_price", "product_id, outlet_id", true, "synced_at is null", null),
+            // Stamped like stock_level. It has its own synced_at and no parent to
+            // travel with; left untracked, every branch price went up again on
+            // every push, for ever.
+            new Spec("product_outlet_price", "product_id, outlet_id", true, "synced_at is null", STAMP),
 
             new Spec("expense", "id", true, "synced_at is null", STAMP),
             new Spec("installment_plan", "id", true, "synced_at is null", STAMP),

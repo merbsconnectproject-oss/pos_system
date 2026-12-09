@@ -37,6 +37,7 @@ export const toOutlet = (wire: OutletWire): Outlet => ({
   managerName: wire.managerName || 'Unassigned',
   active: wire.active,
   createdAt: wire.createdAt,
+  logoUrl: wire.logoUrl || null,
 });
 
 /** The branch form's fields, in the shape the API validates. */

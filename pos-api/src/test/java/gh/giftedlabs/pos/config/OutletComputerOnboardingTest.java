@@ -94,7 +94,8 @@ class OutletComputerOnboardingTest {
             String script = onboarding();
 
             int pull = script.indexOf("$applied = Invoke-ConfigurationPull $configuration");
-            int strip = script.indexOf("$syncEncryptionKey $false");
+            // The last one: recovery writes its own earlier, and has no pull.
+            int strip = script.lastIndexOf("$syncEncryptionKey $false");
             assertTrue(pull > 0, "the outlet path must pull the published configuration");
             assertTrue(strip > 0, "setup must rewrite the configuration without bootstrap credentials");
             assertTrue(pull < strip,

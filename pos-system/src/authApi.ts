@@ -1,4 +1,4 @@
-import { ApiError, forgetCsrf, request } from './apiClient';
+import { BACKGROUND, ApiError, forgetCsrf, request } from './apiClient';
 import type { PermissionCode, UserRole } from './permissions';
 
 export { onSessionSignal, type SessionSignal } from './apiClient';
@@ -32,6 +32,8 @@ export interface AuthSession {
 
 export const authApi = {
   current: () => request<AuthSession>('/api/auth/session'),
+  /** The same, asked by the screen itself rather than by somebody using it. */
+  currentInBackground: () => request<AuthSession>('/api/auth/session', BACKGROUND),
   signIn: (identifier: string, password: string) => request<AuthSession>('/api/auth/sign-in', {
     method: 'POST', body: JSON.stringify({ identifier, password }),
   }),

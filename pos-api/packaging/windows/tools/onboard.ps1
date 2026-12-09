@@ -68,6 +68,8 @@ $DbAccount = 'RadiancePosDb'
 $DbAccountSecretPath = Join-Path $SecretsRoot 'db-service-account.secret'
 $script:DbAccountSid = $null
 $PgBin = Join-Path $InstallRoot 'postgresql\bin'
+$JavaExe = Join-Path $InstallRoot 'runtime\bin\java.exe'
+$AppJar = Join-Path $InstallRoot 'app\pos-api.jar'
 $ServiceExe = Join-Path $InstallRoot 'service\RadiancePosService.exe'
 $HealthUrl = 'http://127.0.0.1:8080/actuator/health'
 $PgPort = 54329
@@ -137,6 +139,80 @@ function Get-ConfigValue($Config, [string]$Name, $Default = '') {
     return $value
 }
 
+# The recovery tool inside the installed application (RecoverHeadOffice.java):
+# no database and no service needed, so setup can use it before either exists.
+# Exit 3: the passphrase is wrong or the kit damaged. Exit 4: no backup in the
+# cloud opens with head office's key.
+function Invoke-RecoveryTool([string]$Command, [string]$Kit, [string]$Output, [string]$Passphrase) {
+    if (-not (Test-Path $JavaExe) -or -not (Test-Path $AppJar)) {
+        throw 'The Radiance POS application files are missing. Run the installer again, then setup.'
+    }
+    $env:RADIANCE_KIT_PASSPHRASE = $Passphrase
+    # Refusals arrive on stderr, which Windows PowerShell would otherwise turn
+    # into a terminating error before the exit code could say which one.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $said = & $JavaExe -cp $AppJar '-Dloader.main=gh.giftedlabs.pos.recovery.RecoverHeadOffice' `
+            org.springframework.boot.loader.launch.PropertiesLauncher $Command $Kit $Output 2>&1
+        $text = (@($said) | ForEach-Object { "$_" }) -join "`n"
+        return [pscustomobject]@{ Code = $LASTEXITCODE; Said = $text.Trim() }
+    } finally {
+        $ErrorActionPreference = $previous
+        Remove-Item Env:\RADIANCE_KIT_PASSPHRASE -ErrorAction SilentlyContinue
+    }
+}
+
+# What the kit holds, as NAME -> value. The values file holds every key the
+# business has, so it lives only inside setup's private temporary folder and
+# only for as long as it takes to read it.
+function Open-RecoveryKit([string]$Path, [string]$Passphrase) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { throw 'Choose the recovery kit file.' }
+    if ([string]::IsNullOrEmpty($Passphrase)) { throw 'Type the recovery kit passphrase.' }
+    $valuesFile = Join-Path $env:TEMP ('kit-{0}.values' -f [guid]::NewGuid())
+    try {
+        $opened = Invoke-RecoveryTool 'open' $Path $valuesFile $Passphrase
+        if ($opened.Code -ne 0) {
+            if ($opened.Said) { throw $opened.Said }
+            throw "The recovery kit could not be opened (exit code $($opened.Code))."
+        }
+        $kit = @{}
+        foreach ($line in [IO.File]::ReadAllLines($valuesFile)) {
+            $pair = $line -split '=', 2
+            if ($pair.Count -eq 2) { $kit[$pair[0]] = $pair[1] }
+        }
+        return $kit
+    } finally {
+        Remove-Item -LiteralPath $valuesFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Head office's newest backup, restored into this computer's database. Run with
+# the application stopped: one transaction, so a failure leaves the database as
+# it was. --no-owner: the backup was made by the old computer's database account.
+function Restore-HeadOfficeBackup($Config, [string]$DatabasePassword) {
+    $dump = Join-Path $env:TEMP ('head-office-{0}.dump' -f [guid]::NewGuid())
+    try {
+        $fetched = Invoke-RecoveryTool 'fetch' $Config.recoveryKit $dump $Config.recoveryPassphrase
+        if ($fetched.Code -eq 4) {
+            throw ("No backup in the cloud opens with head office's key, so there is nothing to restore.`n`n" +
+                   'Check that the kit was made on the head office computer and that it was backing up to the cloud.')
+        }
+        if ($fetched.Code -ne 0) { throw "Head office's backup could not be downloaded.`n`n$($fetched.Said)" }
+        $name = (@($fetched.Said -split "`n") | Select-Object -Last 1).Trim()
+
+        if (Get-Service RadiancePos -ErrorAction SilentlyContinue) { Stop-Service RadiancePos -Force -ErrorAction SilentlyContinue }
+        Invoke-Checked (Join-Path $PgBin 'pg_restore.exe') @(
+            '--host=127.0.0.1', "--port=$PgPort", '--username=giftedlabs', '--dbname=pos_system',
+            '--clean', '--if-exists', '--no-owner', '--no-privileges', '--single-transaction', '--no-password', $dump
+        ) @{ PGPASSWORD = $DatabasePassword }
+        return $name
+    } finally {
+        Remove-Item Env:\PGPASSWORD -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $dump -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-SetupMode($Config) {
     if ($Config.PSObject.Properties['mode'] -and $Config.mode) { return [string]$Config.mode }
     # Absent means a response file written before outlet mode existed, and every
@@ -169,6 +245,13 @@ function Assert-Configuration($Config) {
         if ($Config.ownerPin -notmatch '^\d{4,6}$') { $errors.Add('Owner PIN must contain 4 to 6 digits.') }
         if ($Config.ownerPin -ne $Config.ownerPinConfirm) { $errors.Add('Owner PINs do not match.') }
         if ($Config.ownerEmail -and $Config.ownerEmail -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { $errors.Add('Owner email address is not valid.') }
+    } elseif ($mode -eq 'recover') {
+        if ([string]::IsNullOrWhiteSpace((Get-ConfigValue $Config 'recoveryKit'))) { $errors.Add('Choose the head office recovery kit.') }
+        if ([string]::IsNullOrEmpty((Get-ConfigValue $Config 'recoveryPassphrase'))) { $errors.Add('Type the recovery kit passphrase.') }
+        foreach ($field in 'syncEncryptionKey', 'backupEncryptionKey') {
+            if ([string]::IsNullOrWhiteSpace((Get-ConfigValue $Config $field))) { $errors.Add("The recovery kit does not carry the $field.") }
+        }
+        if (-not (Get-ConfigValue $Config 'offsiteEnabled' $false)) { $errors.Add('Recovery needs the cloud keys the recovery kit carries.') }
     } else {
         if ([string]::IsNullOrWhiteSpace((Get-ConfigValue $Config 'enrollmentFile'))) { $errors.Add('Choose the outlet enrollment file supplied by the owner.') }
         if ([string]::IsNullOrWhiteSpace((Get-ConfigValue $Config 'syncEncryptionKey'))) { $errors.Add('The enrollment file does not carry a Cloud Sync encryption key.') }
@@ -247,6 +330,15 @@ function Get-InteractiveConfiguration {
     $modeOutletHelp.Text = 'Reads the enrollment file the owner produced for this branch, then takes its staff, products and prices from Cloud Sync. It does not create another owner or another branch, so this till joins the business rather than starting a second one.'
     $modeOutletHelp.SetBounds(50, 178, 530, 60)
     $modePage.Controls.Add($modeOutletHelp)
+
+    $modeRecover = [Windows.Forms.RadioButton]::new()
+    $modeRecover.Text = 'Replace the owner''s computer, from a recovery kit'
+    $modeRecover.SetBounds(28, 248, 540, 25)
+    $modePage.Controls.Add($modeRecover)
+    $modeRecoverHelp = [Windows.Forms.Label]::new()
+    $modeRecoverHelp.Text = 'For when the head office computer was lost, broken or replaced. Uses the recovery kit the owner downloaded from Settings - Backup to bring back the business from its newest cloud backup: staff, products, sales history and branches.'
+    $modeRecoverHelp.SetBounds(50, 276, 530, 60)
+    $modePage.Controls.Add($modeRecoverHelp)
 
     $businessPage = [Windows.Forms.TabPage]::new('2. Business')
     $businessHelp = [Windows.Forms.Label]::new()
@@ -356,6 +448,66 @@ function Get-InteractiveConfiguration {
         ) -join "`r`n"
     })
 
+    # --- recovery page --------------------------------------------------
+    $recoverPage = [Windows.Forms.TabPage]::new('2. Recovery kit')
+    $recoverHelp = [Windows.Forms.Label]::new()
+    $recoverHelp.Text = 'Choose the .radiance-recovery file and type the passphrase chosen when it was made. Everything else - the business, this computer''s branch and till, the cloud keys - comes from the kit.'
+    $recoverHelp.SetBounds(28, 18, 565, 44)
+    $recoverPage.Controls.Add($recoverHelp)
+    $recoverPath = [Windows.Forms.TextBox]::new()
+    $recoverPath.SetBounds(28, 72, 440, 27)
+    $recoverPath.ReadOnly = $true
+    $recoverPage.Controls.Add($recoverPath)
+    $recoverBrowse = [Windows.Forms.Button]::new()
+    $recoverBrowse.Text = 'Browse...'
+    $recoverBrowse.SetBounds(478, 71, 97, 29)
+    $recoverPage.Controls.Add($recoverBrowse)
+    $recoverPassphrase = Add-Field $recoverPage 'Passphrase' 116 $true
+    $recoverCheck = [Windows.Forms.Button]::new()
+    $recoverCheck.Text = 'Open kit'
+    $recoverCheck.SetBounds(478, 152, 97, 29)
+    $recoverPage.Controls.Add($recoverCheck)
+    $recoverSummary = [Windows.Forms.Label]::new()
+    $recoverSummary.SetBounds(28, 192, 547, 150)
+    $recoverSummary.Text = 'Choose the kit, type its passphrase, then press Open kit.'
+    $recoverPage.Controls.Add($recoverSummary)
+
+    $script:RecoveryKit = $null
+    $recoverBrowse.Add_Click({
+        $picker = [Windows.Forms.OpenFileDialog]::new()
+        $picker.Filter = 'Radiance recovery kit (*.radiance-recovery)|*.radiance-recovery|All files (*.*)|*.*'
+        $picker.Title = 'Choose the head office recovery kit'
+        if ($picker.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return }
+        $recoverPath.Text = $picker.FileName
+        $script:RecoveryKit = $null
+        $recoverSummary.Text = 'Now type its passphrase and press Open kit.'
+    })
+    # Opened here, before Install, so a wrong passphrase is found while the
+    # owner is still at this page rather than halfway through installing.
+    $recoverCheck.Add_Click({
+        $form.Cursor = [Windows.Forms.Cursors]::WaitCursor
+        try {
+            $kit = Open-RecoveryKit $recoverPath.Text $recoverPassphrase.Text
+        } catch {
+            $script:RecoveryKit = $null
+            $recoverSummary.Text = 'The kit is not open yet.'
+            [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Recovery kit', 'OK', 'Warning') | Out-Null
+            return
+        } finally {
+            $form.Cursor = [Windows.Forms.Cursors]::Default
+        }
+        $script:RecoveryKit = $kit
+        $recoverSummary.Text = @(
+            "Business:   $($kit['BUSINESS_NAME'])",
+            "Branch:     $($kit['OUTLET_NAME'])  ($($kit['OUTLET_CODE']))",
+            "Till:       $($kit['TERMINAL_CODE'])",
+            "Bucket:     $($kit['OFFSITE_BUCKET'])",
+            '',
+            'Install brings this computer back as head office from the newest cloud backup.',
+            'Do not switch the old head office computer on again afterwards.'
+        ) -join "`r`n"
+    })
+
     $tillPage = [Windows.Forms.TabPage]::new('3. This till')
     $tillHelp = [Windows.Forms.Label]::new()
     $tillHelp.Text = 'The only settings that belong to this computer rather than to the business. The till code appears in every receipt number it issues.'
@@ -378,6 +530,9 @@ function Get-InteractiveConfiguration {
             $tabs.TabPages.Add($enrollPage)
             $tabs.TabPages.Add($tillPage)
             $title.Text = 'Connect this outlet computer'
+        } elseif ($modeRecover.Checked) {
+            $tabs.TabPages.Add($recoverPage)
+            $title.Text = 'Bring back the owner''s computer'
         } else {
             $tabs.TabPages.Add($businessPage)
             $tabs.TabPages.Add($ownerPage)
@@ -396,6 +551,7 @@ function Get-InteractiveConfiguration {
     # One radio is enough: it raises CheckedChanged in both directions, and
     # binding both would run the rebuild twice for every switch.
     $modeOutlet.Add_CheckedChanged($applyMode)
+    $modeRecover.Add_CheckedChanged($applyMode)
 
     $back = [Windows.Forms.Button]::new()
     $back.Text = 'Back'
@@ -422,7 +578,33 @@ function Get-InteractiveConfiguration {
     $back.Add_Click({ if ($tabs.SelectedIndex -gt 0) { $tabs.SelectedIndex-- } })
     $next.Add_Click({ if ($tabs.SelectedIndex -lt $tabs.TabPages.Count - 1) { $tabs.SelectedIndex++ } })
     $install.Add_Click({
-        $candidate = if ($modeOutlet.Checked) {
+        $candidate = if ($modeRecover.Checked) {
+            if ($null -eq $script:RecoveryKit) {
+                [Windows.Forms.MessageBox]::Show('Open the recovery kit first: choose it, type its passphrase, and press Open kit.', 'Recovery kit', 'OK', 'Warning') | Out-Null
+                return
+            }
+            $kit = $script:RecoveryKit
+            [pscustomobject]@{
+                mode = 'recover'
+                businessName = [string]$kit['BUSINESS_NAME']
+                outletCode = ([string]$kit['OUTLET_CODE']).Trim().ToUpperInvariant()
+                outletName = ([string]$kit['OUTLET_NAME']).Trim()
+                expectedOutletId = [string]$kit['OUTLET_ID']
+                terminalCode = ([string]$kit['TERMINAL_CODE']).Trim().ToUpperInvariant(); terminalName = 'Counter 1'
+                offsiteEnabled = $true
+                offsiteEndpoint = ([string]$kit['OFFSITE_ENDPOINT']).Trim().TrimEnd('/')
+                offsiteBucket = [string]$kit['OFFSITE_BUCKET']
+                offsiteAccessKey = [string]$kit['OFFSITE_ACCESS_KEY_ID']
+                offsiteSecretKey = [string]$kit['OFFSITE_SECRET_ACCESS_KEY']
+                offsiteRegion = if ($kit['OFFSITE_REGION']) { [string]$kit['OFFSITE_REGION'] } else { 'auto' }
+                offsitePrefix = [string]$kit['OFFSITE_PREFIX']
+                syncEncryptionKey = [string]$kit['SYNC_ENCRYPTION_KEY']
+                backupEncryptionKey = [string]$kit['BACKUP_ENCRYPTION_KEY']
+                recoveryKit = $recoverPath.Text
+                recoveryPassphrase = $recoverPassphrase.Text
+                enrollmentFile = ''
+            }
+        } elseif ($modeOutlet.Checked) {
             if ($null -eq $script:Enrollment) {
                 [Windows.Forms.MessageBox]::Show('Choose the enrollment file first.', 'Enrollment file', 'OK', 'Warning') | Out-Null
                 return
@@ -1419,14 +1601,17 @@ try {
     $existingPostgres = Read-Secret $PostgresAdminSecretPath 'PostgreSQL administrator password'
     $postgresPassword = if ($existingPostgres) { $existingPostgres } else { New-RandomSecret }
     $existingBackupKey = Read-Secret $BackupEncryptionSecretPath 'backup encryption key'
-    $backupEncryptionKey = if ($existingBackupKey) { $existingBackupKey } else { New-BackupEncryptionKey }
-
     $mode = Get-SetupMode $configuration
+    # Recovery takes head office's own key: it is the only one that opens head
+    # office's backups, the ones about to be restored and every one after.
+    $backupEncryptionKey = if ($mode -eq 'recover') {
+        Get-ConfigValue $configuration 'backupEncryptionKey'
+    } elseif ($existingBackupKey) { $existingBackupKey } else { New-BackupEncryptionKey }
     # An outlet computer is given the business's sync key; the owner's computer
     # generates one and hands it out. Either way it is never the backup key,
     # which stays on the machine that made it.
     $existingSyncKey = Read-Secret $SyncEncryptionSecretPath 'Cloud Sync encryption key'
-    $syncEncryptionKey = if ($mode -eq 'outlet') {
+    $syncEncryptionKey = if ($mode -eq 'outlet' -or $mode -eq 'recover') {
         Get-ConfigValue $configuration 'syncEncryptionKey'
     } elseif ($existingSyncKey) {
         $existingSyncKey
@@ -1441,36 +1626,50 @@ try {
     Save-Secret $BackupEncryptionSecretPath $backupEncryptionKey
     Save-Secret $SyncEncryptionSecretPath $syncEncryptionKey
     Assert-PortAvailable
-    Set-SetupStatus 'Securing configuration and creating the Windows service...'
-    Write-ApplicationConfiguration $configuration $databasePassword $backupEncryptionKey $syncEncryptionKey $true
-    Install-ApplicationService
-    Set-SetupStatus $(if ($mode -eq 'outlet') {
-        "Preparing this computer for $($configuration.outletCode)..."
+    $recoveredFrom = $null
+    if ($mode -eq 'recover') {
+        # No owner to create and nothing to pull: head office's whole database
+        # comes back from its backup, owner and branches included. The
+        # application starts for the first time on the restored database.
+        Set-SetupStatus "Downloading and restoring head office's newest backup..."
+        $recoveredFrom = Restore-HeadOfficeBackup $configuration $databasePassword
+        Set-SetupStatus 'Securing configuration and creating the Windows service...'
+        Write-ApplicationConfiguration $configuration $databasePassword $backupEncryptionKey $syncEncryptionKey $false
+        Install-ApplicationService
+        Set-SetupStatus 'Starting the restored head office...'
+        Wait-Application
     } else {
-        'Applying database migrations and creating the first owner...'
-    })
-    Wait-Application
+        Set-SetupStatus 'Securing configuration and creating the Windows service...'
+        Write-ApplicationConfiguration $configuration $databasePassword $backupEncryptionKey $syncEncryptionKey $true
+        Install-ApplicationService
+        Set-SetupStatus $(if ($mode -eq 'outlet') {
+            "Preparing this computer for $($configuration.outletCode)..."
+        } else {
+            'Applying database migrations and creating the first owner...'
+        })
+        Wait-Application
 
-    # Joining, not starting. The stub outlet the bootstrap just created carries
-    # head office's code, so the pull recognises it by code and swaps in head
-    # office's id — taking this counter's till with it — rather than leaving two
-    # branches behind. Then the real staff, catalogue and prices land, and the
-    # throwaway account that did it is shut off.
-    if ($mode -eq 'outlet') {
-        Set-SetupStatus "Taking $($configuration.outletCode)'s staff, products and prices from Cloud Sync..."
-        $applied = Invoke-ConfigurationPull $configuration
-        Set-SetupStatus 'Removing the temporary setup account...'
-        Disable-BootstrapAccount $configuration $databasePassword
+        # Joining, not starting. The stub outlet the bootstrap just created carries
+        # head office's code, so the pull recognises it by code and swaps in head
+        # office's id — taking this counter's till with it — rather than leaving two
+        # branches behind. Then the real staff, catalogue and prices land, and the
+        # throwaway account that did it is shut off.
+        if ($mode -eq 'outlet') {
+            Set-SetupStatus "Taking $($configuration.outletCode)'s staff, products and prices from Cloud Sync..."
+            $applied = Invoke-ConfigurationPull $configuration
+            Set-SetupStatus 'Removing the temporary setup account...'
+            Disable-BootstrapAccount $configuration $databasePassword
+        }
+
+        # The plaintext first-owner password and PIN exist only for the bootstrap
+        # start. After the hashes are committed, remove both and prove the app can
+        # restart without them.
+        Stop-Service RadiancePos
+        Write-ApplicationConfiguration $configuration $databasePassword $backupEncryptionKey $syncEncryptionKey $false
+        Start-Service RadiancePos
+        Set-SetupStatus 'Verifying the protected installation...'
+        Wait-Application
     }
-
-    # The plaintext first-owner password and PIN exist only for the bootstrap
-    # start. After the hashes are committed, remove both and prove the app can
-    # restart without them.
-    Stop-Service RadiancePos
-    Write-ApplicationConfiguration $configuration $databasePassword $backupEncryptionKey $syncEncryptionKey $false
-    Start-Service RadiancePos
-    Set-SetupStatus 'Verifying the protected installation...'
-    Wait-Application
 
     $state = [ordered]@{
         configuredAt = (Get-Date).ToUniversalTime().ToString('o')
@@ -1480,6 +1679,7 @@ try {
         databasePort = $PgPort
         offsiteBackupConfigured = [bool]$configuration.offsiteEnabled
     }
+    if ($mode -eq 'recover') { $state.recoveredFrom = $recoveredFrom }
     if ($mode -eq 'outlet') {
         $state.enrolledOutletId = Get-ConfigValue $configuration 'expectedOutletId'
         $state.staffReceived = [int]$applied.users
@@ -1502,7 +1702,11 @@ try {
     # hung forever even though the counter is already healthy and configured.
     if (-not $ConfigFile) {
         Add-Type -AssemblyName PresentationFramework
-        $done = if ($mode -eq 'outlet') {
+        $done = if ($mode -eq 'recover') {
+            "This computer is $($configuration.businessName)'s head office again, restored from $recoveredFrom.`n`n" +
+            "Sign in with the owner's usual username and password. Branches carry on syncing with it.`n`n" +
+            'Do not switch the old head office computer on again. Put the recovery kit back somewhere safe and offline.'
+        } elseif ($mode -eq 'outlet') {
             "This computer is now $($configuration.outletName) ($($configuration.outletCode)), till " +
             "$($configuration.terminalCode). It took $([int]$applied.users) staff accounts and " +
             "$([int]$applied.products) products from Cloud Sync.`n`n" +

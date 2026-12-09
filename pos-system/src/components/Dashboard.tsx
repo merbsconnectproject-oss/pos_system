@@ -30,6 +30,7 @@ import { CompletedSale, Outlet, OutletId, Product, ShiftInfo, UserAccount } from
 import type { PermissionSet } from '../permissions';
 import { reportsApi, type DashboardView, type ReportRow } from '../reportsApi';
 import { carriedAt } from '../productStores';
+import { cashKept } from '../money';
 
 interface DashboardProps {
   products: Product[];
@@ -345,10 +346,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return sum + Math.max(0, sale.total - saleCost);
     }, 0);
     const transactions = scopedSales.length;
-    const cashSales = scopedSales
-      .flatMap((sale) => sale.payments)
-      .filter((payment) => payment.method === 'cash')
-      .reduce((sum, payment) => sum + payment.amount, 0);
+    const cashSales = scopedSales.reduce((sum, sale) => sum + cashKept(sale), 0);
 
     // FR-RPT-01: five figures, from the server when it has answered. Stock
     // valuation stays local — it is a position, not a period, and the products
@@ -430,10 +428,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
     // Cash collections
     const calcCash = (list: CompletedSale[]) =>
-      list
-        .flatMap((s) => s.payments)
-        .filter((p) => p.method === 'cash')
-        .reduce((sum, p) => sum + p.amount, 0);
+      list.reduce((sum, s) => sum + cashKept(s), 0);
     const last7dCash = calcCash(last7dSales);
     const prev7dCash = calcCash(prev7dSales);
 
@@ -931,7 +926,7 @@ const CashierSalesChart = ({ sales, accentColor }: { sales: CompletedSale[]; acc
 const CashierPaymentChart = ({ sales, accentColor }: { sales: CompletedSale[]; accentColor: string }) => {
   const methods = ['cash', 'momo', 'card'] as const;
   const labels: Record<string, string> = { cash: 'Cash', momo: 'Mobile money', card: 'Card' };
-  const totals = methods.map((method) => ({ method, total: sales.flatMap((sale) => sale.payments).filter((payment) => payment.method === method).reduce((sum, payment) => sum + payment.amount, 0) }));
+  const totals = methods.map((method) => ({ method, total: method === 'cash' ? sales.reduce((sum, sale) => sum + cashKept(sale), 0) : sales.flatMap((sale) => sale.payments).filter((payment) => payment.method === method).reduce((sum, payment) => sum + payment.amount, 0) }));
   const grandTotal = totals.reduce((sum, item) => sum + item.total, 0);
   return <div className="bg-white rounded-2xl p-5 border border-slate-300 shadow-2xs flex flex-col h-full"><div className="flex items-center gap-3 pb-4 border-b border-slate-200"><div className="w-10 h-10 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-center"><Wallet className="w-5 h-5" style={{ color: accentColor }} /></div><div><h3 className="font-black text-slate-800 text-base">Payment mix</h3><p className="text-[11px] text-slate-400 font-medium">How your receipts were tendered</p></div></div><div className="mt-5 space-y-5">{totals.map(({ method, total }) => { const pct = grandTotal > 0 ? (total / grandTotal) * 100 : 0; return <div key={method}><div className="flex items-center justify-between text-xs font-bold text-slate-700"><span>{labels[method]}</span><span className="font-mono">GH₵ {total.toFixed(2)}</span></div><div className="mt-2 h-2 rounded-full bg-slate-100 overflow-hidden"><div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: method === 'cash' ? accentColor : method === 'momo' ? 'var(--chart-2, #0f766e)' : 'var(--chart-4, #7c3f8f)' }} /></div><div className="mt-1 text-[10px] text-slate-400">{pct.toFixed(0)}% of your recorded takings</div></div>; })}</div>{grandTotal === 0 && <div className="mt-5 rounded-xl bg-slate-50 border border-slate-200 p-4 text-xs text-slate-500">No completed payments in this scope yet.</div>}</div>;
 };

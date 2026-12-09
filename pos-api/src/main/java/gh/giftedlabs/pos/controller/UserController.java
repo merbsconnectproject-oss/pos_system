@@ -1,5 +1,6 @@
 package gh.giftedlabs.pos.controller;
 
+import gh.giftedlabs.pos.config.HeadOfficeOnly;
 import gh.giftedlabs.pos.dto.UserRequest;
 import gh.giftedlabs.pos.dto.UserView;
 import gh.giftedlabs.pos.rules.Permission;
@@ -47,6 +48,7 @@ public class UserController {
     }
 
     @PostMapping
+    @HeadOfficeOnly("Adding a staff account")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('" + Permission.Codes.USER_MANAGE + "')")
     public UserView create(@Valid @RequestBody UserRequest body,
@@ -55,6 +57,7 @@ public class UserController {
     }
 
     @PutMapping("/{id}")
+    @HeadOfficeOnly("Editing a staff account")
     @PreAuthorize("hasAuthority('" + Permission.Codes.USER_MANAGE + "')")
     public UserView update(@PathVariable UUID id, @Valid @RequestBody UserRequest body,
                            @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
@@ -68,6 +71,7 @@ public class UserController {
      * their role baseline. That is a third state, not a synonym for false.
      */
     @PutMapping("/{id}/permissions/{code}")
+    @HeadOfficeOnly("Changing a staff member's permissions")
     @PreAuthorize("hasAuthority('" + Permission.Codes.USER_MANAGE + "')")
     public UserView setPermission(@PathVariable UUID id, @PathVariable String code,
                                   @RequestParam(required = false) Boolean granted,
@@ -77,6 +81,7 @@ public class UserController {
 
     /** FR-USER-07. */
     @PostMapping("/{id}/active")
+    @HeadOfficeOnly("Activating or deactivating a staff account")
     @PreAuthorize("hasAuthority('" + Permission.Codes.USER_MANAGE + "')")
     public UserView setActive(@PathVariable UUID id, @RequestParam boolean value,
                               @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {

@@ -10,7 +10,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Slice;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
@@ -48,11 +47,12 @@ public class ProductController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('" + Permission.Codes.STOCK_VIEW + "')")
-    public Slice<ProductView> search(@RequestParam(required = false) String q,
+    public gh.giftedlabs.pos.dto.SliceView<ProductView> search(@RequestParam(required = false) String q,
                                     @RequestParam(defaultValue = "true") boolean activeOnly,
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "50") int size) {
-        return products.search(q, activeOnly, PageRequest.of(Math.max(0, page), Math.clamp(size, 1, MAX_PAGE)));
+        return gh.giftedlabs.pos.dto.SliceView.of(
+                products.search(q, activeOnly, PageRequest.of(Math.max(0, page), Math.clamp(size, 1, MAX_PAGE))));
     }
 
     @GetMapping("/{id}")

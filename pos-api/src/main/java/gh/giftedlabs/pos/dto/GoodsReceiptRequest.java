@@ -36,7 +36,7 @@ public record GoodsReceiptRequest(
         @Size(max = 500) String note,
 
         @NotEmpty(message = "A receipt needs at least one line")
-        @Valid List<Line> lines) {
+        List<@Valid Line> lines) {
 
     /** FR-SUP-03 · FR-UOM-05: quantity is in the purchase unit, not base units. */
     public record Line(

@@ -20,6 +20,8 @@ export interface Outlet {
   managerName: string;
   active?: boolean;
   createdAt?: string;
+  /** FR-OUT-02: set when the outlet has its own receipt logo. */
+  logoUrl?: string | null;
 }
 
 export interface SellingUnit {
@@ -126,6 +128,12 @@ export interface CompletedSale {
   items: CartItem[];
   subtotal: number;
   discountTotal: number;
+  /** What the customer's agreed rate took off; already inside the prices. */
+  customerSaving?: number;
+  /** FR-SET-01: tax added on top of the discounted lines; already inside `total`. */
+  taxTotal?: number;
+  /** The rate that was charged, frozen on the sale. */
+  taxRatePercent?: number;
   /**
    * FR-POS-10: the percentage taken off the whole bill, when one was.
    *
@@ -193,6 +201,10 @@ export interface Supplier {
   paymentTerms: 'Cash on Delivery' | 'Net 14' | 'Net 30' | 'Advance';
   address: string;
   totalSupplied: number;
+  /** Paid to them and not voided. */
+  totalPaid?: number;
+  /** Still owed: purchases less payments. Negative when paid ahead. */
+  balance?: number;
   outletId?: OutletId; // 'all-outlets' for a supplier serving every branch
   categorySupplied?: string;
   /** BR-17: deactivated suppliers remain visible in history. */
@@ -353,6 +365,18 @@ export interface GeneralSettings {
   receiptHeaderMessage: string;
   receiptFooterPolicy: string;
   autoPrintReceipt: boolean;
+  /**
+   * The smallest bill auto-print prints for, in cedis; zero prints every sale.
+   * Below it the cashier can still choose to print at checkout.
+   */
+  receiptPrintMinimum: number;
+  /**
+   * Branch: this shop keeps its own receipt settings over head office's.
+   * Switching it off puts head office's back.
+   */
+  receiptsLocalOverride: boolean;
+  /** Branch: head office has sent receipt settings, so there is something to override. */
+  receiptsFromHeadOffice: boolean;
   showCashierOnReceipt: boolean;
   accentColor: string;
   fontFamily: 'JAKARTA' | 'SYSTEM' | 'ARIAL' | 'VERDANA' | 'GEORGIA';

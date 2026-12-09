@@ -67,6 +67,13 @@ public class Outlet {
     @Column(name = "logo_url")
     private String logoUrl;
 
+    /** FR-OUT-02: this outlet's own logo; null prints the business's. */
+    @Column(name = "logo_bytes")
+    private byte[] logoBytes;
+
+    @Column(name = "logo_content_type")
+    private String logoContentType;
+
     /** BR-17: deactivation, never deletion — historical documents reference this row. */
     /**
      * FR-SET-02: what a product's reorder level starts at in this branch.
@@ -150,6 +157,14 @@ public class Outlet {
 
     public void setReceiptFooter(String receiptFooter) {
         this.receiptFooter = receiptFooter;
+    }
+
+    public byte[] getLogoBytes() { return logoBytes; }
+    public String getLogoContentType() { return logoContentType; }
+
+    public void setLogo(byte[] bytes, String contentType) {
+        this.logoBytes = bytes;
+        this.logoContentType = contentType;
     }
 
     public String getLogoUrl() {

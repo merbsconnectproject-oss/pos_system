@@ -1,4 +1,4 @@
-import { request } from './apiClient';
+import { BACKGROUND, request } from './apiClient';
 import type { PaymentMethod, ShiftInfo, ShiftRecord } from './types';
 
 /**
@@ -88,6 +88,9 @@ export const toShiftRecord = (wire: ShiftWire, outletName: string): ShiftRecord 
 export const shiftsApi = {
   /** The caller's own open shift. 204 — and so `null` — when they have none. */
   current: () => request<ShiftWire | undefined>('/api/shifts/current')
+    .then((wire) => wire ?? null),
+  /** The same, from the shell's own poll — not somebody at the till. */
+  currentInBackground: () => request<ShiftWire | undefined>('/api/shifts/current', BACKGROUND)
     .then((wire) => wire ?? null),
 
   recent: (outletId?: string, limit = 50) => {

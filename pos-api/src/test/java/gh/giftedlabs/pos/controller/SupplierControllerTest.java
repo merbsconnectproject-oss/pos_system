@@ -134,6 +134,108 @@ class SupplierControllerTest {
     }
 
     @Nested
+    @DisplayName("what is owed")
+    class Balances {
+
+        private Map<String, Object> paymentBody(long pesewas) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("amount", pesewas);
+            body.put("paidOn", java.time.LocalDate.now().toString());
+            body.put("method", "MOBILE_MONEY");
+            body.put("reference", "MM-" + run);
+            body.put("outletId", outletId.toString());
+            return body;
+        }
+
+        @Test
+        @DisplayName("is purchases less payments, and a voided payment stops counting")
+        void owedIsPurchasesLessPayments() throws Exception {
+            Session session = signIn(ownerName);
+            String supplierId = createSupplier(session, "Owed Supplier " + run);
+            String productId = createProduct(session, "Owed Cable " + run, "m");
+
+            // 1,350.00 bought.
+            mvc.perform(session.authorise(post("/api/goods-receipts"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(receipt(supplierId,
+                                    line(productId, "Drum 100m", "100", "3", "450.00")))))
+                    .andExpect(status().isCreated());
+
+            // 500.00 paid.
+            MvcResult paid = mvc.perform(session.authorise(post("/api/suppliers/" + supplierId + "/payments"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(paymentBody(50_000L))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.amount").value(50000))
+                    .andExpect(jsonPath("$.method").value("MOBILE_MONEY"))
+                    .andReturn();
+            String paymentId = json.readTree(paid.getResponse().getContentAsString()).get("id").asText();
+
+            mvc.perform(session.authorise(get("/api/suppliers/" + supplierId)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.totalSupplied").value(1350.0))
+                    .andExpect(jsonPath("$.totalPaid").value(500.0))
+                    .andExpect(jsonPath("$.balance").value(850.0));
+
+            mvc.perform(session.authorise(post("/api/suppliers/" + supplierId + "/payments/" + paymentId + "/void"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"Entered against the wrong supplier\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.voided").value(true));
+
+            mvc.perform(session.authorise(get("/api/suppliers/" + supplierId)))
+                    .andExpect(jsonPath("$.totalPaid").value(0.0))
+                    .andExpect(jsonPath("$.balance").value(1350.0));
+
+            // Still in the history, marked, so the correction can be followed.
+            mvc.perform(session.authorise(get("/api/suppliers/" + supplierId + "/payments")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].voided").value(true))
+                    .andExpect(jsonPath("$[0].voidReason").value("Entered against the wrong supplier"));
+
+            // Twice is refused.
+            mvc.perform(session.authorise(post("/api/suppliers/" + supplierId + "/payments/" + paymentId + "/void"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"reason\":\"again\"}"))
+                    .andExpect(status().isConflict());
+        }
+
+        @Test
+        @DisplayName("refuses a payment of nothing, or one dated in the future")
+        void refusesNonsense() throws Exception {
+            Session session = signIn(ownerName);
+            String supplierId = createSupplier(session, "Strict Supplier " + run);
+
+            mvc.perform(session.authorise(post("/api/suppliers/" + supplierId + "/payments"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(paymentBody(0L))))
+                    .andExpect(status().isBadRequest());
+
+            Map<String, Object> future = paymentBody(1_000L);
+            future.put("paidOn", java.time.LocalDate.now().plusDays(3).toString());
+            mvc.perform(session.authorise(post("/api/suppliers/" + supplierId + "/payments"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(future)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        @DisplayName("a cashier may see payments but not record one")
+        void cashierCannotPay() throws Exception {
+            Session owner = signIn(ownerName);
+            String supplierId = createSupplier(owner, "Guarded Supplier " + run);
+            Session cashier = signIn(cashierName);
+
+            mvc.perform(cashier.authorise(get("/api/suppliers/" + supplierId + "/payments")))
+                    .andExpect(status().isOk());
+            mvc.perform(cashier.authorise(post("/api/suppliers/" + supplierId + "/payments"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(paymentBody(1_000L))))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
+    @Nested
     @DisplayName("receiving a delivery")
     class Receiving {
 

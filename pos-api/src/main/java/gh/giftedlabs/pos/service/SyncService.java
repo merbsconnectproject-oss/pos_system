@@ -31,6 +31,36 @@ public interface SyncService {
     SyncView.Configuration pullConfiguration(PosPrincipal actor, String clientIp);
 
     /**
+     * Shop, on the timer: take the published configuration if the owner has
+     * published since it was last applied here.
+     *
+     * <p>Without this a published change reached a branch only when somebody
+     * there signed in and pressed Get configuration.
+     *
+     * @return what was applied, or empty when there was nothing new, or this
+     *         instance is the one that publishes
+     */
+    java.util.Optional<SyncView.Configuration> pullConfigurationIfChanged(PosPrincipal actor);
+
+    /** Branch: head office has published something not yet taken. Cheap enough to ask every minute. */
+    boolean configurationWaiting(PosPrincipal actor);
+
+    /**
+     * Owner, on the timer: bring in what the branches have sent.
+     *
+     * <p>Only on the computer that publishes, or the cloud console. Without
+     * it the owner's reports were as current as the last time somebody pressed
+     * Update from the shops.
+     */
+    SyncView.Transfer ingestIfHeadOffice(PosPrincipal actor);
+
+    /** Head office, on the timer: republish each branch whose configuration changed. */
+    java.util.List<SyncView.Configuration> publishChanged(PosPrincipal actor);
+
+    /** Head office: each branch, and how current it is in each direction. */
+    java.util.List<SyncView.Branch> branches();
+
+    /**
      * Owner: issue the file that lets one outlet computer join this business.
      *
      * <p>The counterpart to {@link #publishConfiguration}: publishing puts the

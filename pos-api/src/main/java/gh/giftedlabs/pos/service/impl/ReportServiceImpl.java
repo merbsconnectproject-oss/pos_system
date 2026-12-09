@@ -788,6 +788,10 @@ public class ReportServiceImpl implements ReportService {
                                               where s2.shift_id = sh.id
                                                 and s2.status = 'COMPLETED'
                                                 and p.method = 'cash'), 0)
+                                  -- the change handed back came out of the drawer
+                                  - coalesce((select sum(s3.change_due) from sale s3
+                                              where s3.shift_id = sh.id
+                                                and s3.status = 'COMPLETED'), 0)
                                   + coalesce((select sum(cm.amount) from cash_movement cm
                                               where cm.shift_id = sh.id), 0)) as expected_cash
                          from shift sh
@@ -877,7 +881,16 @@ public class ReportServiceImpl implements ReportService {
     private List<ReportView.Row> paymentRows(ReportFilter filter, int limit) {
         String sql = """
                 select pm.method as key, pm.method as name, null as secondary,
-                       count(*) as quantity, sum(pm.amount) as revenue
+                       count(*) as quantity,
+                       -- BR-14: cash is net of the change given back. The change
+                       -- comes off one cash part per sale so a split is not
+                       -- docked twice.
+                       sum(pm.amount - case
+                               when pm.method = 'cash' and pm.id = (
+                                    select p2.id from payment p2
+                                     where p2.sale_id = s.id and p2.method = 'cash'
+                                     order by p2.amount desc, p2.id limit 1)
+                               then s.change_due else 0 end) as revenue
                   from payment pm
                   join sale s on s.id = pm.sale_id
                  %s %s

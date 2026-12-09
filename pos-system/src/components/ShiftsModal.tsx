@@ -3,6 +3,13 @@ import { formatMoney, roundMoney } from '../money';
 import { X, Wallet, DollarSign, CheckCircle2, AlertTriangle, Clock, Printer } from 'lucide-react';
 import { ShiftInfo, Outlet } from '../types';
 import type { TerminalWire } from '../salesApi';
+import { ApiError } from '../apiClient';
+
+/** Where the blind close has got to. Figures are the server's, never the browser's. */
+type CloseStage =
+  | { kind: 'count' }
+  | { kind: 'needs-note'; expected: number; counted: number; variance: number }
+  | { kind: 'closed'; expected: number; counted: number; variance: number };
 
 interface ShiftsModalProps {
   isOpen: boolean;
@@ -15,7 +22,8 @@ interface ShiftsModalProps {
    */
   terminals: TerminalWire[];
   onStartShift: (openingFloat: number, terminalId?: string) => void;
-  onCloseShift: (countedCash: number, note?: string) => void;
+  /** FR-CASH-04/05: resolves with the closed shift, which carries the expectation. */
+  onCloseShift: (countedCash: number, note?: string) => Promise<ShiftInfo>;
   currentOutlet: Outlet;
   /** FR-CASH-06: variance beyond this needs a written explanation (K-08). */
   varianceExplainThreshold: number;
@@ -48,9 +56,22 @@ export const ShiftsModal: React.FC<ShiftsModalProps> = ({
   const [terminalId, setTerminalId] = useState('');
   const [countedCash, setCountedCash] = useState<string>('');
   const [varianceNote, setVarianceNote] = useState<string>('');
-  const [showVarianceResult, setShowVarianceResult] = useState<boolean>(false);
+  const [closeStage, setCloseStage] = useState<CloseStage>({ kind: 'count' });
+  const [submitting, setSubmitting] = useState(false);
+  const [closeError, setCloseError] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const handleDismiss = () => {
+    // A closed drawer's figures belong to that close; the next opening starts clean.
+    if (closeStage.kind === 'closed') {
+      setCloseStage({ kind: 'count' });
+      setCountedCash('');
+      setVarianceNote('');
+    }
+    setCloseError(null);
+    onClose();
+  };
 
   /** BR-6: how a till is named to the person standing at it. */
   const namedTill = (id: string) => {
@@ -65,26 +86,64 @@ export const ShiftsModal: React.FC<ShiftsModalProps> = ({
   const tillReady = !mustChooseTill || chosenTill !== null;
 
   const countedNum = parseFloat(countedCash) || 0;
-  const variance = roundMoney(countedNum - shiftInfo.expectedCash);
-  // FR-CASH-06: an explanation is required only past the configured threshold.
-  const explanationRequired = Math.abs(variance) > varianceExplainThreshold;
-  const canFinalize = !explanationRequired || varianceNote.trim().length > 0;
+
+  /**
+   * FR-CASH-04/05: submitting the count IS the close.
+   *
+   * An open shift carries no expectation — the server withholds it, and
+   * shiftInfo.expectedCash is a zero stand-in — so the reveal cannot be worked
+   * out in the browser. It used to be: the count was compared against that
+   * zero, every drawer read as "over" by its whole contents, and the real
+   * figure was never shown. Now the count goes up and the reveal is drawn from
+   * what comes back: the closed shift, or (FR-CASH-06) the server's refusal
+   * naming the variance that needs explaining, with the shift still open.
+   */
+  const submitClose = async (note?: string) => {
+    setSubmitting(true);
+    setCloseError(null);
+    try {
+      const closed = await onCloseShift(countedNum, note);
+      const expected = closed.expectedCash;
+      const counted = closed.countedCash ?? countedNum;
+      setCloseStage({
+        kind: 'closed',
+        expected,
+        counted,
+        variance: closed.variance ?? roundMoney(counted - expected),
+      });
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'VARIANCE_NEEDS_NOTE') {
+        const variance = Number(failure.details.variance) / 100;
+        setCloseStage({
+          kind: 'needs-note',
+          expected: roundMoney(countedNum - variance),
+          counted: countedNum,
+          variance,
+        });
+      } else {
+        setCloseError(failure instanceof Error ? failure.message
+          : 'The shift could not be closed. Check the count and try again.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handlePerformBlindCount = (e: React.FormEvent) => {
     e.preventDefault();
-    setShowVarianceResult(true);
+    void submitClose();
   };
+
+  const canFinalize = varianceNote.trim().length > 0 && !submitting;
 
   const handleFinalizeClose = () => {
     if (!canFinalize) return;
-    onCloseShift(countedNum, varianceNote);
-    setShowVarianceResult(false);
-    onClose();
+    void submitClose(varianceNote.trim());
   };
 
   return (
     <div 
-      onClick={onClose}
+      onClick={handleDismiss}
       className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-60 flex items-center justify-center p-4 sm:p-6 select-none animate-modal-backdrop"
     >
       <div 
@@ -103,7 +162,7 @@ export const ShiftsModal: React.FC<ShiftsModalProps> = ({
             </div>
           </div>
           <button 
-            onClick={onClose} 
+            onClick={handleDismiss} 
             className="text-slate-400 hover:text-white p-2 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -158,7 +217,8 @@ export const ShiftsModal: React.FC<ShiftsModalProps> = ({
             </span>
           </div>
 
-          {!shiftInfo.isOpen ? (
+          {/* A finished close is shown before the open form: the shift is closed by then. */}
+          {closeStage.kind === 'count' && !shiftInfo.isOpen ? (
             /* Open Shift Form */
             <div className="space-y-5">
               {/*
@@ -245,7 +305,7 @@ export const ShiftsModal: React.FC<ShiftsModalProps> = ({
                 Start Shift &amp; Unlock POS Terminal
               </button>
             </div>
-          ) : !showVarianceResult ? (
+          ) : closeStage.kind === 'count' ? (
             /* Blind Count Shift Close (PRD BR-14) */
             <form onSubmit={handlePerformBlindCount} className="space-y-5">
               <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl text-xs text-amber-900 flex items-start gap-3">
@@ -271,93 +331,112 @@ export const ShiftsModal: React.FC<ShiftsModalProps> = ({
                 />
               </div>
 
+              {closeError && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                  {closeError}
+                </p>
+              )}
+
               <button
                 type="submit"
-                className="w-full bg-slate-900 hover:bg-black text-white font-bold py-3.5 rounded-lg text-sm cursor-pointer transition-colors shadow-xs"
+                disabled={submitting}
+                className="w-full bg-slate-900 hover:bg-black disabled:cursor-not-allowed disabled:bg-slate-400 text-white font-bold py-3.5 rounded-lg text-sm cursor-pointer transition-colors shadow-xs"
               >
-                Submit Count &amp; Reveal Reconciliation Variance
+                {submitting ? 'Submitting count…' : <>Submit Count &amp; Reveal Reconciliation Variance</>}
               </button>
             </form>
           ) : (
-            /* Variance Revealed Screen */
+            /* Variance Revealed Screen — the server's figures, after the count went up */
             <div className="space-y-5 text-sm">
               <div className="bg-slate-50 border border-slate-300 rounded-xl p-5 space-y-3">
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500 text-sm">Expected Drawer Cash:</span>
                   <span className="font-bold text-base text-slate-800">
-                    {formatMoney(shiftInfo.expectedCash, currencySymbol)}
+                    {formatMoney(closeStage.expected, currencySymbol)}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-slate-500 text-sm">Your Counted Cash:</span>
                   <span className="font-bold text-base text-slate-800">
-                    {formatMoney(countedNum, currencySymbol)}
+                    {formatMoney(closeStage.counted, currencySymbol)}
                   </span>
                 </div>
                 <div className="flex justify-between items-center pt-3 border-t border-slate-300 text-base font-black">
                   <span>Reconciliation Variance:</span>
                   <span
                     className={
-                      variance === 0
+                      closeStage.variance === 0
                         ? 'text-emerald-700'
-                        : variance > 0
+                        : closeStage.variance > 0
                         ? 'text-blue-700'
                         : 'text-red-600'
                     }
                   >
-                    {variance > 0
-                      ? `+${formatMoney(variance, currencySymbol)} (over)`
-                      : variance < 0
-                      ? `-${formatMoney(Math.abs(variance), currencySymbol)} (short)`
+                    {closeStage.variance > 0
+                      ? `+${formatMoney(closeStage.variance, currencySymbol)} (over)`
+                      : closeStage.variance < 0
+                      ? `-${formatMoney(Math.abs(closeStage.variance), currencySymbol)} (short)`
                       : `${formatMoney(0, currencySymbol)} (perfect match)`}
                   </span>
                 </div>
               </div>
 
-              {variance !== 0 && (
-                <div>
-                  <label className="text-sm font-bold text-slate-800 block mb-1.5">
-                    Variance explanation{' '}
-                    {explanationRequired ? (
+              {closeStage.kind === 'needs-note' ? (
+                <>
+                  {/*
+                    FR-CASH-06: the server refused the close, so the shift is
+                    still open. There is deliberately no recount from here: the
+                    expectation is on screen now, and a count typed after seeing
+                    it is not a blind count.
+                  */}
+                  <div>
+                    <label className="text-sm font-bold text-slate-800 block mb-1.5">
+                      Variance explanation{' '}
                       <span className="text-rose-600">
                         (required — variance exceeds{' '}
                         {formatMoney(varianceExplainThreshold, currencySymbol)})
                       </span>
-                    ) : (
-                      <span className="font-normal text-slate-500">
-                        (optional — within the{' '}
-                        {formatMoney(varianceExplainThreshold, currencySymbol)} threshold)
-                      </span>
-                    )}
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={varianceNote}
-                    onChange={(e) => setVarianceNote(e.target.value)}
-                    placeholder="Provide detailed explanation for cash drawer discrepancy..."
-                    className="w-full border border-slate-300 rounded-lg p-3 text-sm focus:outline-accent-500"
-                  />
-                </div>
-              )}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={varianceNote}
+                      onChange={(e) => setVarianceNote(e.target.value)}
+                      placeholder="Provide detailed explanation for cash drawer discrepancy..."
+                      className="w-full border border-slate-300 rounded-lg p-3 text-sm focus:outline-accent-500"
+                    />
+                  </div>
 
-              <div className="flex flex-col sm:flex-row gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowVarianceResult(false)}
-                  className="sm:w-1/2 py-3 border border-slate-300 rounded-lg font-bold text-sm text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-                >
-                  Recount Cash
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFinalizeClose}
-                  disabled={!canFinalize}
-                  title={canFinalize ? undefined : 'A written explanation is required for this variance.'}
-                  className="sm:w-1/2 py-3 bg-red-600 hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-slate-300 text-white rounded-lg font-bold text-sm transition-colors cursor-pointer shadow-xs"
-                >
-                  Finalize &amp; Close Shift
-                </button>
-              </div>
+                  {closeError && (
+                    <p className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                      {closeError}
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleFinalizeClose}
+                    disabled={!canFinalize}
+                    title={canFinalize ? undefined : 'A written explanation is required for this variance.'}
+                    className="w-full py-3 bg-red-600 hover:bg-red-700 disabled:cursor-not-allowed disabled:bg-slate-300 text-white rounded-lg font-bold text-sm transition-colors cursor-pointer shadow-xs"
+                  >
+                    {submitting ? 'Closing shift…' : <>Finalize &amp; Close Shift</>}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    Shift closed. Hand the drawer and this reconciliation to your manager.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDismiss}
+                    className="w-full py-3 bg-slate-900 hover:bg-black text-white rounded-lg font-bold text-sm transition-colors cursor-pointer shadow-xs"
+                  >
+                    Done
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

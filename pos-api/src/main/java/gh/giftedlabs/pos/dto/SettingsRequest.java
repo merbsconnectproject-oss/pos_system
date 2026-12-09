@@ -45,6 +45,18 @@ public record SettingsRequest(
         String receiptPrinterWidth,
 
         boolean autoPrintReceipt,
+
+        /** Below this bill the till does not print unless asked. Absent reads as zero: print all. */
+        @PositiveOrZero(message = "The print minimum cannot be negative")
+        Long receiptPrintMinimumPesewas,
+
+        /**
+         * Branch: keep this shop's own receipt settings over head office's.
+         * Null leaves it as it is. Switching it off restores what head office
+         * last sent.
+         */
+        Boolean receiptsLocalOverride,
+
         boolean showCashierOnReceipt,
 
         /** FR-SET-03: a hex colour, validated here so no screen can be painted #NaN. */

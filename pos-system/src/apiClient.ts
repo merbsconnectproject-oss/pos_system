@@ -76,6 +76,12 @@ export async function csrfHeader(): Promise<Record<string, string>> {
   return { [token.headerName]: token.token };
 }
 
+/**
+ * For the screen's own polling. The server does not count these as somebody at
+ * the till, so a check every minute cannot keep an idle counter from locking.
+ */
+export const BACKGROUND: RequestInit = { headers: { 'X-POS-Background': '1' } };
+
 /** The API's own message from a failed response, or a sensible fallback. */
 export async function errorMessage(response: Response, fallback: string): Promise<string> {
   try {

@@ -48,14 +48,16 @@ import { receiptsApi } from '../receiptsApi';
 import { ThermalReceiptSlip } from './ThermalReceiptSlip';
 import type { ReceiptBranding } from './ThermalReceiptSlip';
 import { printReceipt } from '../printService';
-import { formatQuantity, lineTotal, moneyEquals, roundMoney, roundQuantity, settleCash, sumMoney } from '../money';
+import { formatQuantity, lineTotal, moneyEquals, roundMoney, roundQuantity, settleCash, sumMoney, taxOn } from '../money';
 import { ManagerPinModal } from './ManagerPinModal';
 import {
   cartDiscountAmount,
   clampLineDiscount,
   floorFor,
   needsApproval,
+  priceLevelFor,
   unitPriceFor,
+  customerRateSaving,
   type BranchPrice,
 } from '../discounts';
 import { pricingApi } from '../productsApi';
@@ -127,6 +129,12 @@ interface PosModalProps {
   currencyCode: string;
   currencySymbol: string;
   /**
+   * FR-SET-01: the tax rate from Settings, or zero while tax is off. Added on
+   * top of the discounted bill; the server charges the same and refuses a
+   * payment that does not cover it.
+   */
+  taxRatePercent: number;
+  /**
    * FR-SET-01, FR-SET-02: whose shop is on the slip handed over.
    *
    * Assembled once by the app from Settings and the outlet, so the receipt the
@@ -140,6 +148,15 @@ interface PosModalProps {
    * moment before the shift record has loaded.
    */
   currentUserName: string;
+  /**
+   * Whether a sale prints on its own, and from what bill. Below the minimum
+   * the sale and its receipt are stored exactly the same; only the paper is
+   * saved. The cashier can override either way for the sale in hand.
+   */
+  autoPrintReceipt: boolean;
+  receiptPrintMinimum: number;
+  /** The paper this outlet's printer takes; it used to be 80mm whatever Settings said. */
+  receiptPrinterWidth: '80mm' | '58mm';
 }
 
 export const PosModal: React.FC<PosModalProps> = ({
@@ -157,8 +174,12 @@ export const PosModal: React.FC<PosModalProps> = ({
   onLockSession,
   currencyCode,
   currencySymbol,
+  taxRatePercent,
   receiptBranding,
   currentUserName,
+  autoPrintReceipt,
+  receiptPrintMinimum,
+  receiptPrinterWidth,
 }) => {
   const canOversell = permissions.has('stock.oversell');
   const canDiscount = permissions.has('sale.discount');
@@ -298,6 +319,13 @@ export const PosModal: React.FC<PosModalProps> = ({
   // C-21: an insufficient-stock strip, not a modal — it must not block the counter.
   const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
   const [committing, setCommitting] = useState(false);
+  // Read at the moment of a key press or click rather than from the render
+  // that set up the listener: the Enter shortcut used to act on the payment as
+  // it stood when the panel opened, so every typed amount read as nothing.
+  const finalizeRef = useRef<(print: boolean) => void>(() => {});
+  // A second Enter or click while the first sale is with the server would send
+  // a second sale under a fresh id: the same goods, charged twice.
+  const committingRef = useRef(false);
   const [receiptBlock, setReceiptBlock] = useState(() =>
     createBlock(currentOutlet.receiptPrefix, shiftInfo.terminalId || '01', 4312),
   );
@@ -355,7 +383,19 @@ export const PosModal: React.FC<PosModalProps> = ({
   const subtotal = sumMoney(cart.map((item) => item.lineTotal));
   // FR-POS-10: after the line discounts, which is how the server resolves it.
   const discountTotal = cartDiscountAmount(subtotal, cartDiscountPercent);
-  const total = Math.max(0, roundMoney(subtotal - discountTotal));
+  const netTotal = Math.max(0, roundMoney(subtotal - discountTotal));
+  const taxTotal = taxOn(netTotal, taxRatePercent);
+  const total = roundMoney(netTotal + taxTotal);
+  // FR-PRICE-05: already inside the line prices; shown so the cashier can see
+  // it was applied rather than add a cart discount on top of it.
+  const customerRateTotal = sumMoney(cart.map((item) => {
+    const unit = item.product.sellingUnits?.find((candidate) => candidate.name === item.selectedUnit);
+    return customerRateSaving(item.product,
+      { price: unit?.price, tradePrice: unit?.tradePrice, conversionFactor: item.conversionFactor },
+      selectedCustomer, item.quantity, item.unitPrice, branchPrices.get(item.product.id));
+  }));
+  // Which of the two complete buttons is highlighted and taken by Enter.
+  const printByDefault = autoPrintReceipt && total >= receiptPrintMinimum;
   const cashTenderedNum = parseFloat(cashTendered) || 0;
   const cashSettlement = settleCash(total, cashTenderedNum);
   const changeDue = cashSettlement.changeDue;
@@ -406,7 +446,7 @@ export const PosModal: React.FC<PosModalProps> = ({
       if (paymentModalOpen && !completedSale) {
         if (e.key === 'Enter') {
           e.preventDefault();
-          handleFinalizeSale();
+          finalizeRef.current(printByDefault);
         } else if (e.key === 'Escape') {
           e.preventDefault();
           setPaymentModalOpen(false);
@@ -440,7 +480,7 @@ export const PosModal: React.FC<PosModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, cart, paymentModalOpen, completedSale, windowState]);
+  }, [isOpen, cart, paymentModalOpen, completedSale, windowState, printByDefault]);
 
   /**
    * FR-POS-04 / NFR-12: type anywhere, search starts.
@@ -902,6 +942,9 @@ export const PosModal: React.FC<PosModalProps> = ({
         customerType: newCustomerType || 'retail',
         totalPurchased: 0,
         salesCount: 0,
+        // FR-PRICE-05: discounts are the owner's to set on the customer record,
+        // not a preset that rides in with the type.
+        discountRate: 0,
       });
       attachCustomer(saved);
       setCustomerSearchPhone(saved.phone);
@@ -924,8 +967,8 @@ export const PosModal: React.FC<PosModalProps> = ({
     setReceiptPrintStatus('ready');
     try {
       const receipt = reprint
-        ? await receiptsApi.reprint(sale.id, '80mm')
-        : await receiptsApi.forSale(sale.id, '80mm');
+        ? await receiptsApi.reprint(sale.id, receiptPrinterWidth)
+        : await receiptsApi.forSale(sale.id, receiptPrinterWidth);
       const result = await printReceipt({
         receiptNumber: receipt.receiptNumber,
         paperWidth: receipt.width,
@@ -945,7 +988,8 @@ export const PosModal: React.FC<PosModalProps> = ({
     }
   };
 
-  const handleFinalizeSale = () => {
+  const handleFinalizeSale = (print: boolean) => {
+    if (committingRef.current) return;
     const payments: PaymentSplit[] = [];
 
     if (activePaymentTab === 'cash') {
@@ -1055,6 +1099,8 @@ export const PosModal: React.FC<PosModalProps> = ({
       items: [...cart],
       subtotal,
       discountTotal,
+      taxTotal,
+      taxRatePercent,
       // FR-POS-10: the percentage, so the server can resolve the concession
       // against its own subtotal rather than trusting the cedis computed here.
       cartDiscountPercent: cartDiscountPercent > 0 ? cartDiscountPercent : undefined,
@@ -1069,8 +1115,10 @@ export const PosModal: React.FC<PosModalProps> = ({
 
     // FR-RCPT-01: the sale is committed before any print is attempted — and
     // now genuinely so, because nothing is shown until the server has it.
+    committingRef.current = true;
     setCommitting(true);
-    void onSaleCompleted(sale).then((committed) => {
+    void onSaleCompleted(sale).catch(() => null).then((committed) => {
+      committingRef.current = false;
       setCommitting(false);
       // Refused: the cart is left exactly as it was so the cashier can correct
       // the price or the payment instead of ringing it all up again.
@@ -1088,7 +1136,10 @@ export const PosModal: React.FC<PosModalProps> = ({
       // receipt *number* as the whole payload, so the printer received
       // "INC-01-000123" and nothing else — no items, no totals. The server
       // renders the real receipt from the sale it just stored.
-      void sendCompletedReceipt(committed, false);
+      //
+      // Not printing leaves the receipt 'ready': stored, numbered, and one
+      // press of Print away as an original, not a reprint.
+      if (print) void sendCompletedReceipt(committed, false);
       setPaymentModalOpen(false);
       setCart([]);
       setSelectedCustomer(null);
@@ -1108,6 +1159,7 @@ export const PosModal: React.FC<PosModalProps> = ({
       setExternalPaymentVerified(false);
     });
   };
+  finalizeRef.current = handleFinalizeSale;
 
   /** Everything this branch can sell — the denominator for the title bar count. */
   const outletProducts = products.filter(
@@ -1690,7 +1742,8 @@ export const PosModal: React.FC<PosModalProps> = ({
                     </div>
                   </div>
                   <span className="bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px] px-2 py-0.5 rounded-full capitalize shrink-0">
-                    {selectedCustomer.customerType} (Trade Pricing)
+                    {selectedCustomer.customerType} ({priceLevelFor(selectedCustomer) === 'TRADE' ? 'Trade' : 'Retail'} pricing
+                    {(selectedCustomer.discountRate ?? 0) > 0 ? ` · ${selectedCustomer.discountRate}% off` : ''})
                   </span>
                 </div>
               ) : (
@@ -1860,6 +1913,15 @@ export const PosModal: React.FC<PosModalProps> = ({
                   <span>Subtotal:</span>
                   <span className="font-mono font-bold">{formatMoney(subtotal)}</span>
                 </div>
+                {customerRateTotal > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>
+                      Customer discount ({selectedCustomer?.discountRate}%)
+                      <span className="text-[10px] text-emerald-600"> · in prices</span>
+                    </span>
+                    <span className="font-mono font-bold">- {formatMoney(customerRateTotal)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between items-center">
                   <button
                     type="button"
@@ -1869,13 +1931,13 @@ export const PosModal: React.FC<PosModalProps> = ({
                     }}
                     className="text-accent-600 font-bold hover:underline"
                   >
-                    Discount
+                    {customerRateTotal > 0 ? 'Extra discount' : 'Discount'}
                   </button>
                   <span className="font-mono font-bold">{cartDiscountPercent}%</span>
                 </div>
                 {cartDiscountPercent > 0 && (
                   <div className="flex justify-between text-accent-600 font-bold">
-                    <span>Discount ({cartDiscountPercent}%):</span>
+                    <span>{customerRateTotal > 0 ? 'Extra discount' : 'Discount'} ({cartDiscountPercent}%):</span>
                     <span className="font-mono">- {formatMoney(discountTotal)}</span>
                   </div>
                 )}
@@ -1884,6 +1946,12 @@ export const PosModal: React.FC<PosModalProps> = ({
                   // accountable for who they fetched, and it is on the sale.
                   <div className="text-[11px] text-slate-500">
                     Approved by {cartDiscountApprover}
+                  </div>
+                )}
+                {taxTotal > 0 && (
+                  <div className="flex justify-between">
+                    <span>Tax ({taxRatePercent}%):</span>
+                    <span className="font-mono font-bold">{formatMoney(taxTotal)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-base font-black text-slate-900 pt-1 border-t border-slate-300">
@@ -1958,6 +2026,32 @@ export const PosModal: React.FC<PosModalProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {/*
+              The same notice the cart shows, repeated here: the cart's copy is
+              under this panel's backdrop, so a refused payment looked like a
+              button that did nothing.
+            */}
+            {inlineNotice && (
+              <div
+                role="alert"
+                className={`px-6 sm:px-8 py-2.5 text-xs font-bold flex items-center justify-between gap-3 border-b shrink-0 ${
+                  inlineNotice.type === 'error'
+                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                    : inlineNotice.type === 'success'
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-900 border-amber-200'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{inlineNotice.title}: {inlineNotice.message}</span>
+                </div>
+                <button type="button" onClick={() => setInlineNotice(null)} className="p-1 rounded hover:bg-white/60 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             {/* Payment Method Tabs */}
             <div className="grid grid-cols-2 sm:grid-cols-5 border-b border-slate-300 bg-slate-50 text-xs font-bold shrink-0">
@@ -2346,24 +2440,42 @@ export const PosModal: React.FC<PosModalProps> = ({
             </div>
 
             {/* Payment Modal Footer */}
+            {/*
+              Two ways to finish, always in the same places so a cashier's hand
+              learns them. Only the highlight moves: onto "no print" for a bill
+              under the minimum, onto "print" otherwise. Enter takes the
+              highlighted one.
+            */}
             <div className="p-5 sm:px-8 border-t border-slate-300 bg-slate-50 flex flex-col sm:flex-row gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setPaymentModalOpen(false)}
-                className="sm:w-1/3 py-3 rounded-lg border border-slate-300 font-bold text-slate-600 hover:bg-slate-100 text-sm cursor-pointer transition-colors"
+                className="sm:w-1/4 py-3 rounded-lg border border-slate-300 font-bold text-slate-600 hover:bg-slate-100 text-sm cursor-pointer transition-colors"
               >
                 Back to Cart
               </button>
-              <button
-                type="button"
-                onClick={handleFinalizeSale}
-                className="sm:w-2/3 py-3 rounded-lg bg-accent-500 hover:bg-accent-600 text-white font-black text-sm shadow-md cursor-pointer transition-colors"
-              >
-                Complete Sale &amp; Issue Receipt
-                <span className="ml-2 text-[10px] font-mono bg-white/20 px-1.5 py-0.5 rounded">
-                  Enter
-                </span>
-              </button>
+              {[false, true].map((print) => {
+                const suggested = print === printByDefault;
+                return (
+                  <button
+                    key={print ? 'print' : 'no-print'}
+                    type="button"
+                    onClick={() => handleFinalizeSale(print)}
+                    disabled={committing}
+                    className={`sm:w-3/8 sm:flex-1 py-3 rounded-lg font-black text-sm cursor-pointer disabled:cursor-wait disabled:opacity-60 transition-colors flex items-center justify-center gap-2 ${
+                      suggested
+                        ? 'bg-accent-500 hover:bg-accent-600 text-white shadow-md'
+                        : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                    }`}
+                  >
+                    {print && <Printer className="w-4 h-4" />}
+                    {committing ? 'Saving…' : print ? 'Complete & Print' : 'Complete, No Print'}
+                    {suggested && (
+                      <span className="text-[10px] font-mono bg-white/20 px-1.5 py-0.5 rounded">Enter</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -2705,7 +2817,7 @@ export const PosModal: React.FC<PosModalProps> = ({
                   ? 'Print failed. Reprint when printer is ready.'
                   : receiptPrintStatus === 'sent'
                   ? 'Receipt sent to printer'
-                  : 'Receipt ready to print'}
+                  : 'Receipt saved, not printed'}
               </div>
             </div>
 
@@ -2726,7 +2838,7 @@ export const PosModal: React.FC<PosModalProps> = ({
                 sale={completedSale}
                 branding={receiptBranding}
                 isReprint={receiptReprint}
-                paperWidth="80mm"
+                paperWidth={receiptPrinterWidth}
               />
             </div>
 

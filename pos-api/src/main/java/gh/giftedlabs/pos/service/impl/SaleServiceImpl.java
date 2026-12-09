@@ -112,7 +112,17 @@ public class SaleServiceImpl implements SaleService {
         long subtotal = priced.stream().mapToLong(PricedLine::gross).sum();
         long discountTotal = priced.stream().mapToLong(PricedLine::totalDiscount).sum();
         long cartDiscount = priced.stream().mapToLong(PricedLine::cartShare).sum();
-        long total = priced.stream().mapToLong(PricedLine::net).sum();
+        long customerSaving = priced.stream().mapToLong(PricedLine::customerSaving).sum();
+        long net = priced.stream().mapToLong(PricedLine::net).sum();
+
+        // FR-SET-01: tax on top of the discounted lines, rounded once on the
+        // bill. The customer pays it, so it is inside the total the payments
+        // have to meet.
+        // The outlet's own rate where head office has set one for it.
+        BigDecimal taxRate = settings.salesTaxRate(request.outletId());
+        long tax = BigDecimal.valueOf(net).multiply(taxRate)
+                .divide(BigDecimal.valueOf(100), 0, java.math.RoundingMode.HALF_UP).longValueExact();
+        long total = net + tax;
 
         validatePayments(request);
         long paid = request.payments().stream().mapToLong(SaleRequest.PaymentLine::amount).sum();
@@ -121,6 +131,8 @@ public class SaleServiceImpl implements SaleService {
         Sale sale = new Sale(request.id(), receiptNumber, request.outletId(), terminal.getId(),
                 actor.userId(), subtotal, discountTotal, total, changeDue, clock.instant());
         sale.recordCartDiscount(cartDiscount);
+        sale.recordCustomerSaving(customerSaving);
+        sale.recordTax(taxRate, tax);
         attachCustomer(sale, request, customer);
         sale.assignShift(shiftId);
 
@@ -267,6 +279,26 @@ public class SaleServiceImpl implements SaleService {
      * can freeze it. Accepting a line total from the browser would mean the
      * receipt says whatever the browser said.
      */
+    /**
+     * What the customer's agreed rate took off one line: the price at their
+     * level without the rate, less what the line was charged before any
+     * discount. Zero when the cashier charged above the rated price, because
+     * then the rate did not reach the customer.
+     */
+    private long customerSaving(Customer customer, Pricing.Effective effective, Product product,
+                                UUID outletId, BigDecimal factor, ProductSellingUnit unit,
+                                Quantity quantity, Money gross) {
+        if (customer == null || customer.getDiscountRate().signum() == 0) return 0L;
+        BigDecimal unrated = Pricing.entitledUnitPrice(effective,
+                pricing.branchOverride(product.getId(), outletId),
+                customer.getType().priceLevel(),
+                factor,
+                unit == null ? null : unit.getPrice(),
+                unit == null ? null : unit.getTradePrice(),
+                BigDecimal.ZERO);
+        return Math.max(0L, Money.lineTotal(quantity, unrated, BigDecimal.ZERO).pesewas() - gross.pesewas());
+    }
+
     private List<PricedLine> priceLines(SaleRequest request, PosPrincipal actor, Customer customer) {
         List<PricedLine> priced = new ArrayList<>();
 
@@ -343,7 +375,9 @@ public class SaleServiceImpl implements SaleService {
                             Permission.SALE_APPROVE_BELOW_FLOOR),
                     verifiedApprover(line.discountApprovedBy(), line.discountApprovalPin(),
                             Permission.SALE_DISCOUNT),
-                    Money.lineTotal(quantity, entitled, BigDecimal.ZERO).pesewas()));
+                    Money.lineTotal(quantity, entitled, BigDecimal.ZERO).pesewas(),
+                    customerSaving(customer, effective, product, request.outletId(), factor, unit,
+                            quantity, gross)));
         }
 
         // The cart concession lands on the lines before anything is checked, so
@@ -635,7 +669,7 @@ public class SaleServiceImpl implements SaleService {
         return new SaleView(sale.getId(), sale.getReceiptNumber(), sale.getOutletId(), sale.getTerminalId(),
                 userName(sale.getCashierId()), sale.getCustomerId(), sale.getCustomerName(),
                 sale.getCustomerPhone(), sale.getSubtotal(), sale.getDiscountTotal(),
-                sale.getCartDiscount(), sale.getTotal(),
+                sale.getCartDiscount(), sale.getCustomerSaving(), sale.getTaxTotal(), sale.getTaxRatePercent(), sale.getTotal(),
                 sale.getChangeDue(), sale.getStatus().name(), sale.getVoidReason(),
                 sale.getVoidedBy() == null ? null : userName(sale.getVoidedBy()),
                 sale.getVoidedAt(), sale.getCreatedAt(), lines, payments);
@@ -664,12 +698,13 @@ public class SaleServiceImpl implements SaleService {
                               BigDecimal conversionFactor, BigDecimal quantity, BigDecimal quantityBase,
                               BigDecimal unitPrice, long discount, long cartShare, long gross,
                               BigDecimal costAtSale, BigDecimal floor,
-                              UUID floorApprovedBy, UUID discountApprovedBy, long entitledTotal) {
+                              UUID floorApprovedBy, UUID discountApprovedBy, long entitledTotal,
+                              long customerSaving) {
 
         PricedLine withCartShare(long share) {
             return new PricedLine(productId, productName, selectedUnit, conversionFactor, quantity,
                     quantityBase, unitPrice, discount, share, gross, costAtSale, floor,
-                    floorApprovedBy, discountApprovedBy, entitledTotal);
+                    floorApprovedBy, discountApprovedBy, entitledTotal, customerSaving);
         }
 
         /**

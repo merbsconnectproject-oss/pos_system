@@ -1,5 +1,6 @@
 package gh.giftedlabs.pos.controller;
 
+import gh.giftedlabs.pos.config.HeadOfficeOnly;
 import gh.giftedlabs.pos.dto.OutletRequest;
 import gh.giftedlabs.pos.dto.OutletView;
 import gh.giftedlabs.pos.rules.Permission;
@@ -51,6 +52,7 @@ public class OutletController {
     }
 
     @PostMapping
+    @HeadOfficeOnly("Adding a store")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
     public OutletView create(@Valid @RequestBody OutletRequest body,
@@ -59,6 +61,7 @@ public class OutletController {
     }
 
     @PutMapping("/{id}")
+    @HeadOfficeOnly("Editing a store")
     @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
     public OutletView update(@PathVariable UUID id, @Valid @RequestBody OutletRequest body,
                              @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {
@@ -67,6 +70,7 @@ public class OutletController {
 
     /** BR-17: a branch closes, it is never deleted. */
     @PostMapping("/{id}/active")
+    @HeadOfficeOnly("Activating or deactivating a store")
     @PreAuthorize("hasAuthority('" + Permission.Codes.SETTINGS_GENERAL + "')")
     public OutletView setActive(@PathVariable UUID id, @RequestParam boolean value,
                                 @AuthenticationPrincipal PosPrincipal actor, HttpServletRequest request) {

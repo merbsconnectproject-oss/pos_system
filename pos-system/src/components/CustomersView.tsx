@@ -53,6 +53,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
     customerType: '' as Customer['customerType'] | '',
     /** FR-CUST-07: kept as text so an empty box means "leave it alone". */
     creditLimit: '',
+    /** FR-PRICE-05: the customer's standing discount, in percent. */
+    discountRate: '',
     notes: '',
   });
 
@@ -68,7 +70,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
   const startCreate = () => {
     setEditingCustomer(null);
     setSaveError(null);
-    setForm({ name: '', phone: '', email: '', address: '', customerType: '', creditLimit: '', notes: '' });
+    setForm({ name: '', phone: '', email: '', address: '', customerType: '', creditLimit: '', discountRate: '', notes: '' });
     setModalOpen(true);
   };
 
@@ -84,6 +86,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       address: customer.address || '',
       customerType: customer.customerType,
       creditLimit: customer.creditLimit ? String(customer.creditLimit) : '',
+      discountRate: customer.discountRate ? String(customer.discountRate) : '',
       notes: customer.notes || '',
     });
     setModalOpen(true);
@@ -110,7 +113,10 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
       customerType: form.customerType,
       totalPurchased: editingCustomer?.totalPurchased || 0,
       salesCount: editingCustomer?.salesCount || 0,
-      discountRate: editingCustomer?.discountRate,
+      // FR-PRICE-05: whatever the owner typed — an empty box is no discount.
+      // It used to be carried over unseen, so every trade customer silently
+      // kept the 8/10/12% their type started them on.
+      discountRate: Math.min(100, Math.max(0, Number(form.discountRate) || 0)),
       // FR-CUST-07: an empty box leaves the limit as it was rather than
       // withdrawing credit. Explicit zero does withdraw it, which is the only
       // way to say so.
@@ -249,9 +255,8 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                           genuine zero as 8% — so a trade customer on no agreed
                           rate was shown a discount the till would never give.
                         */}
-                        {customer.customerType === 'retail'
-                          ? 'Retail'
-                          : `Trade${(customer.discountRate ?? 0) > 0 ? ` · ${customer.discountRate}% off` : ''}`}
+                        {customer.customerType === 'retail' ? 'Retail' : 'Trade'}
+                        {(customer.discountRate ?? 0) > 0 ? ` · ${customer.discountRate}% off` : ''}
                         {canSetCredit && (customer.creditLimit ?? 0) > 0 && (
                           <span className="mt-0.5 block text-[11px] font-normal text-slate-500">
                             {formatMoney(customer.creditLimit ?? 0)} credit limit
@@ -361,6 +366,7 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                 {[
                   ['Type', selectedCustomer.customerType],
                   ['Price level', selectedCustomer.customerType === 'retail' ? 'Retail' : 'Trade'],
+                  ['Discount', (selectedCustomer.discountRate ?? 0) > 0 ? `${selectedCustomer.discountRate}% off` : 'None'],
                   ['Total spent', formatMoney(selectedCustomer.totalPurchased)],
                   ['Purchases', String(selectedCustomer.salesCount)],
                 ].map(([label, value]) => (
@@ -441,6 +447,25 @@ export const CustomersView: React.FC<CustomersViewProps> = ({
                   </label>
                 )}
               </div>
+              <label className="text-sm font-bold text-slate-800 block">
+                Customer discount (%)
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  inputMode="decimal"
+                  value={form.discountRate}
+                  onChange={(event) => setForm({ ...form, discountRate: event.target.value })}
+                  placeholder="0 — no discount"
+                  className="mt-1.5 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm font-mono focus:outline-accent-500 sm:max-w-xs"
+                />
+                {/* FR-PRICE-05: a standing deal with this customer, applied at the till. */}
+                <span className="mt-1 block text-[11px] font-normal text-slate-500">
+                  Taken off every item this customer buys, automatically at the till. It never
+                  takes an item below its floor price.
+                </span>
+              </label>
               <label className="text-sm font-bold text-slate-800 block">Notes<textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} className="mt-1.5 w-full border border-slate-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-accent-500" /></label>
               <div className="flex flex-col sm:flex-row gap-3 pt-3 border-t border-slate-200">
                 <button type="button" onClick={() => setModalOpen(false)} className="sm:w-1/3 py-3 rounded-lg border border-slate-300 font-bold text-sm text-slate-600 hover:bg-slate-50">Cancel</button>

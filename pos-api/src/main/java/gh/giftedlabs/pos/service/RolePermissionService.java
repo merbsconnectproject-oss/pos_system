@@ -36,4 +36,15 @@ public interface RolePermissionService {
 
     /** Puts one role back to what the system ships with. */
     Map<Role, Set<Permission>> resetToDefaults(Role role, PosPrincipal actor, String clientIp);
+
+    /**
+     * Takes head office's matrix, in the caller's transaction, at a branch.
+     *
+     * <p>Every role in it is replaced; a role it does not name is left alone.
+     * Takes effect on the next request once the caller commits.
+     *
+     * @param matrix role key to permission codes
+     * @return whether anything changed
+     */
+    boolean adopt(Map<String, java.util.List<String>> matrix);
 }

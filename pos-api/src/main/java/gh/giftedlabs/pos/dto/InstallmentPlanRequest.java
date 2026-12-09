@@ -48,7 +48,7 @@ public record InstallmentPlanRequest(
 
         @Size(max = 1000) String notes,
 
-        @Valid List<Line> items) {
+        List<@Valid Line> items) {
 
     /** What was bought, as agreed. Frozen onto the plan. */
     public record Line(

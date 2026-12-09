@@ -103,6 +103,32 @@ export function settleCash(total: number, tendered: number): {
   };
 }
 
+/**
+ * FR-SET-01: tax on a bill, rounded once — the same rule as the server.
+ *
+ * <p>Worked in whole pesewas and hundredths of a percent so the till and the
+ * server agree to the pesewa; a one-pesewa disagreement is a refused sale.
+ */
+export function taxOn(net: number, ratePercent: number): number {
+  if (!ratePercent || ratePercent <= 0 || net <= 0) return 0;
+  return fromPesewas(Math.round((toPesewas(net) * Math.round(ratePercent * 100)) / 10000));
+}
+
+/**
+ * BR-14: the cash a sale left in the drawer.
+ *
+ * <p>A cash payment records what the customer handed over. The change went
+ * straight back out of the same drawer, so counting the tendered figure
+ * overstates the cash by exactly the change.
+ */
+export function cashKept(sale: {
+  payments: Array<{ method: string; amount: number }>;
+  changeDue?: number;
+}): number {
+  const tendered = sumMoney(sale.payments.filter((p) => p.method === 'cash').map((p) => p.amount));
+  return roundMoney(tendered - (sale.changeDue || 0));
+}
+
 /** NFR-18: currency GHS, two decimal places, grouped thousands. */
 export function formatMoney(major: number, currencySymbol = 'GH₵'): string {
   const safe = Number.isFinite(major) ? major : 0;

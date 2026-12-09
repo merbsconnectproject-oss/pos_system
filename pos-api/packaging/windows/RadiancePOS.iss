@@ -46,6 +46,7 @@ Name: "{group}\Open Radiance POS"; Filename: "{sys}\wscript.exe"; Parameters: ""
 Name: "{group}\Configure or repair Radiance POS"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\tools\launch.vbs"" /elevate /show onboard.ps1"; WorkingDir: "{app}"; IconFilename: "{app}\radiance-pos.ico"
 Name: "{group}\Radiance POS Diagnostics"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\tools\launch.vbs"" /show diagnostics.ps1"; WorkingDir: "{app}"; IconFilename: "{app}\radiance-pos.ico"
 Name: "{group}\Restore a Radiance POS backup"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\tools\launch.vbs"" /elevate /show restore-backup.ps1"; WorkingDir: "{app}"; IconFilename: "{app}\radiance-pos.ico"
+Name: "{group}\Recover head office from a recovery kit"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\tools\launch.vbs"" /elevate /show recover-head-office.ps1"; WorkingDir: "{app}"; IconFilename: "{app}\radiance-pos.ico"
 ; Only useful before a counter has traded, which is exactly when onboarding is
 ; still being fought with. It deletes the database, so it says so and it is not
 ; on the desktop.

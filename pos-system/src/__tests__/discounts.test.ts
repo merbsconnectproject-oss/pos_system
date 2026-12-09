@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   afterCustomerRate,
   cartDiscountAmount,
+  customerRateSaving,
   clampLineDiscount,
   effectiveUnitPrice,
   needsApproval,
@@ -172,5 +173,35 @@ describe('what a customer is entitled to pay — FR-PRICE-03/04/05, BR-10', () =
   it("measures the floor per unit, at the branch's floor where it has one", () => {
     expect(floorFor(shop, 10)).toBe(500);
     expect(floorFor(shop, 1, { floorPrice: 45 })).toBe(45);
+  });
+});
+
+describe('customer rate saving — FR-PRICE-05', () => {
+  const product = { retailPrice: 100, tradePrice: 80, floorPrice: 50 };
+  const single = { conversionFactor: 1 };
+
+  it('is what the rate took off, times the quantity', () => {
+    const rated = customer({ discountRate: 10 });
+    expect(customerRateSaving(product, single, rated, 3, 90)).toBe(30);
+  });
+
+  it('measures from the trade price for a trade customer, not from retail', () => {
+    // Trade pricing is a level, not a discount; only the rate counts here.
+    const trade = customer({ customerType: 'electrician', discountRate: 10 });
+    expect(customerRateSaving(product, single, trade, 1, 72)).toBe(8);
+  });
+
+  it('stops at the floor, as the price does', () => {
+    const deep = customer({ discountRate: 60 });
+    expect(customerRateSaving(product, single, deep, 1, 50)).toBe(50);
+  });
+
+  it('is nothing without a customer or a rate', () => {
+    expect(customerRateSaving(product, single, null, 1, 100)).toBe(0);
+    expect(customerRateSaving(product, single, customer({ discountRate: 0 }), 1, 100)).toBe(0);
+  });
+
+  it('is nothing on a line charged at some other price', () => {
+    expect(customerRateSaving(product, single, customer({ discountRate: 10 }), 1, 85)).toBe(0);
   });
 });

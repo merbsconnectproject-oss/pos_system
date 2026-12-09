@@ -1,6 +1,7 @@
 package gh.giftedlabs.pos.dto;
 
 import gh.giftedlabs.pos.entity.BusinessSettings;
+import gh.giftedlabs.pos.entity.OutletSettings;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -33,6 +34,7 @@ public record SettingsView(
         String receiptFooterPolicy,
         String receiptPrinterWidth,
         boolean autoPrintReceipt,
+        long receiptPrintMinimumPesewas,
         boolean showCashierOnReceipt,
 
         String accentColor,
@@ -45,6 +47,11 @@ public record SettingsView(
         boolean enforceFloorPriceApproval,
         boolean enforceVoidApproval,
         boolean enforceBlindShiftCount,
+
+        /** Branch: this shop keeps its own receipt settings over head office's. */
+        boolean receiptsLocalOverride,
+        /** Branch: head office has sent receipt settings, so there is something to override. */
+        boolean receiptsFromHeadOffice,
 
         Instant updatedAt) {
 
@@ -60,6 +67,20 @@ public record SettingsView(
     }
 
     public static SettingsView of(BusinessSettings settings, Map<String, BigDecimal> ceilings) {
+        return of(settings, ceilings, null);
+    }
+
+    /**
+     * The default with one outlet's custom sections laid over it — what that
+     * outlet actually runs on. {@code outlet} null, or with no section custom,
+     * is the default itself.
+     */
+    public static SettingsView of(BusinessSettings settings, Map<String, BigDecimal> ceilings,
+                                  OutletSettings outlet) {
+        boolean receipts = outlet != null && outlet.isReceiptsCustom();
+        boolean approvals = outlet != null && outlet.isApprovalsCustom();
+        boolean tax = outlet != null && outlet.isTaxCustom();
+        boolean sync = outlet != null && outlet.isSyncCustom();
         return new SettingsView(
                 settings.getCompanyName(),
                 settings.getTradingName(),
@@ -68,27 +89,31 @@ public record SettingsView(
                 settings.getEmail(),
                 settings.getAddress(),
                 settings.getLogoUrl(),
-                settings.isTaxEnabled(),
-                settings.getTaxRatePercent(),
+                tax ? outlet.getTaxEnabled() : settings.isTaxEnabled(),
+                tax ? outlet.getTaxRatePercent() : settings.getTaxRatePercent(),
                 settings.getCurrencyCode(),
                 settings.getCurrencySymbol(),
                 settings.getCashRounding().name(),
-                settings.getReceiptHeaderMessage(),
-                settings.getReceiptFooterPolicy(),
-                settings.getReceiptPrinterWidth(),
-                settings.isAutoPrintReceipt(),
-                settings.isShowCashierOnReceipt(),
+                receipts ? outlet.getReceiptHeaderMessage() : settings.getReceiptHeaderMessage(),
+                receipts ? outlet.getReceiptFooterPolicy() : settings.getReceiptFooterPolicy(),
+                receipts ? outlet.getReceiptPrinterWidth() : settings.getReceiptPrinterWidth(),
+                receipts ? outlet.getAutoPrintReceipt() : settings.isAutoPrintReceipt(),
+                receipts ? outlet.getReceiptPrintMinimumPesewas() : settings.getReceiptPrintMinimumPesewas(),
+                receipts ? outlet.getShowCashierOnReceipt() : settings.isShowCashierOnReceipt(),
                 settings.getAccentColor(),
                 settings.getFontFamily().name(),
                 settings.getFontScalePercent(),
-                settings.getCloudSyncIntervalMinutes(),
-                new Thresholds(settings.getIdleLockMinutes(),
-                        settings.getAdjustmentApprovalPesewas(),
-                        settings.getCashVariancePesewas(),
+                sync ? outlet.getCloudSyncIntervalMinutes() : settings.getCloudSyncIntervalMinutes(),
+                new Thresholds(
+                        approvals ? outlet.getIdleLockMinutes() : settings.getIdleLockMinutes(),
+                        approvals ? outlet.getAdjustmentApprovalPesewas() : settings.getAdjustmentApprovalPesewas(),
+                        approvals ? outlet.getCashVariancePesewas() : settings.getCashVariancePesewas(),
                         ceilings),
-                settings.isEnforceFloorPriceApproval(),
-                settings.isEnforceVoidApproval(),
-                settings.isEnforceBlindShiftCount(),
+                approvals ? outlet.getEnforceFloorPriceApproval() : settings.isEnforceFloorPriceApproval(),
+                approvals ? outlet.getEnforceVoidApproval() : settings.isEnforceVoidApproval(),
+                approvals ? outlet.getEnforceBlindShiftCount() : settings.isEnforceBlindShiftCount(),
+                settings.isReceiptsLocalOverride(),
+                settings.getPublishedReceipts() != null,
                 settings.getUpdatedAt());
     }
 }

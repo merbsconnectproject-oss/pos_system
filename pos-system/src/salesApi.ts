@@ -22,6 +22,9 @@ export interface SaleWire {
   customerPhone?: string | null;
   subtotal: number;
   discountTotal: number;
+  customerSaving?: number;
+  taxTotal?: number;
+  taxRatePercent?: number | string;
   total: number;
   changeDue: number;
   status: 'COMPLETED' | 'VOIDED';
@@ -63,6 +66,9 @@ export const toCompletedSale = (wire: SaleWire, cart: CartItem[], outletName: st
   items: cart.map(({ floorPriceApprovalPin: _floor, discountApprovalPin: _discount, ...item }) => item),
   subtotal: toMajor(wire.subtotal),
   discountTotal: toMajor(wire.discountTotal),
+  customerSaving: toMajor(wire.customerSaving ?? 0),
+  taxTotal: toMajor(wire.taxTotal ?? 0),
+  taxRatePercent: Number(wire.taxRatePercent ?? 0),
   total: toMajor(wire.total),
   payments: wire.payments.map((payment) => ({
     method: payment.method,

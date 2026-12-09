@@ -36,6 +36,25 @@ echo "Radiance POS first-time setup"
 echo "The application stays on this computer and listens only on 127.0.0.1."
 echo
 
+# Replacing the owner's computer is not a new business: everything comes back
+# from head office's newest cloud backup, so there is no owner to create here.
+RECOVERY_KIT=""
+if [[ "${1:-}" == "--recover" ]]; then
+  RECOVERY_KIT=${2:-}
+else
+  echo "Which computer is this?"
+  echo "  1) A new business (this is the owner's computer)"
+  echo "  2) Replacing the owner's computer, using a head office recovery kit"
+  read -r -p "Choose 1 or 2 [1]: " SETUP_MODE
+  if [[ "${SETUP_MODE:-1}" == "2" ]]; then
+    read -r -p "Path to the .radiance-recovery file: " RECOVERY_KIT
+  fi
+  echo
+fi
+if [[ -n "$RECOVERY_KIT" || "${1:-}" == "--recover" ]]; then
+  exec /usr/bin/radiance-pos-recover "$RECOVERY_KIT"
+fi
+
 prompt_default OWNER_USER "Owner username" "admin"
 prompt_default OWNER_NAME "Owner full name" "System Administrator"
 read -r -p "Owner email (optional): " OWNER_EMAIL

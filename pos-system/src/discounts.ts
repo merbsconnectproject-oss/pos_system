@@ -90,6 +90,33 @@ export function unitPriceFor(
   return rated;
 }
 
+/**
+ * FR-PRICE-05: what the customer's standing rate took off one line.
+ *
+ * <p>The rate is already inside the unit price, so without this the bill shows
+ * the reduced prices and a cart discount of 0% — and a cashier who cannot see
+ * the rate was applied may give a cart discount on top of it. Display only;
+ * the server prices the sale itself.
+ *
+ * <p>Zero when the line is not charged at the customer's rated price — a price
+ * the cashier typed, or one approved under the floor — because the difference
+ * there is not the rate's doing.
+ */
+export function customerRateSaving(
+  product: Pick<Product, 'retailPrice' | 'tradePrice'> & { floorPrice?: number },
+  unit: { price?: number; tradePrice?: number; conversionFactor: number },
+  customer: Customer | null,
+  quantity: number,
+  chargedUnitPrice: number,
+  branch?: BranchPrice | null,
+): number {
+  if (!customer || !(customer.discountRate && customer.discountRate > 0)) return 0;
+  const rated = unitPriceFor(product, unit, customer, branch);
+  if (rated !== chargedUnitPrice) return 0;
+  const listed = unitPriceFor(product, unit, { ...customer, discountRate: 0 }, branch);
+  return Math.max(0, roundMoney((listed - rated) * quantity));
+}
+
 /** BR-10: the lowest price for one of this unit without approval, at this branch. */
 export function floorFor(
   product: { floorPrice?: number },

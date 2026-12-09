@@ -28,6 +28,10 @@ import java.util.TreeSet;
 
 @Component
 public class SessionGuardFilter extends OncePerRequestFilter {
+
+    /** Sent by the screen's own polling; see where it is read. */
+    public static final String BACKGROUND_HEADER = "X-POS-Background";
+
     private final UserRepository users;
     private final PosProperties properties;
     private final AuditService audit;
@@ -63,7 +67,7 @@ public class SessionGuardFilter extends OncePerRequestFilter {
         Instant now = clock.instant();
         Instant last = (Instant) session.getAttribute(SessionServiceImpl.LAST_ACTIVITY);
         boolean locked = Boolean.TRUE.equals(session.getAttribute(SessionServiceImpl.LOCKED));
-        if (!locked && last != null && last.plus(idleTimeout()).isBefore(now)) {
+        if (!locked && last != null && last.plus(idleTimeout(principal.outletId())).isBefore(now)) {
             // FR-AUTH-05: with a shift open the terminal locks rather than signs
             // out, because signing out would abandon the drawer mid-count.
             //
@@ -111,7 +115,10 @@ public class SessionGuardFilter extends OncePerRequestFilter {
             reject(response, 403, "PASSWORD_CHANGE_REQUIRED",
                     "Choose your own password before continuing"); return;
         }
-        if (!locked) session.setAttribute(SessionServiceImpl.LAST_ACTIVITY, now);
+        // A screen checking in on its own — the shift, fresh permissions — is
+        // not somebody at the till, and must not keep an idle session alive.
+        boolean background = "1".equals(request.getHeader(BACKGROUND_HEADER));
+        if (!locked && !background) session.setAttribute(SessionServiceImpl.LAST_ACTIVITY, now);
         chain.doFilter(request, response);
     }
 
@@ -148,17 +155,18 @@ public class SessionGuardFilter extends OncePerRequestFilter {
     }
 
     /**
-     * FR-SET-06: the shop's idle lock, falling back to the configured default.
+     * FR-SET-06: the idle lock of the outlet the person is working in — which
+     * head office may set apart — falling back to the configured default.
      *
      * <p>The fallback matters on the path this runs on. If settings cannot be
      * read the request should still be judged by some timeout rather than be
      * treated as fresh, which is what an exception here would amount to.
      */
-    private java.time.Duration idleTimeout() {
+    private java.time.Duration idleTimeout(java.util.UUID outletId) {
         SettingsService service = settings.getIfAvailable();
         if (service == null) return properties.auth().idleTimeout();
         try {
-            return service.idleTimeout();
+            return service.idleTimeout(outletId);
         } catch (RuntimeException unavailable) {
             return properties.auth().idleTimeout();
         }

@@ -56,11 +56,14 @@ public class InstallmentServiceImpl implements InstallmentService {
     private final UserRepository users;
     private final BusinessSettingsRepository settings;
     private final Clock clock;
+    private final gh.giftedlabs.pos.repository.OutletSettingsRepository outletSettings;
 
     public InstallmentServiceImpl(InstallmentPlanRepository plans, CustomerRepository customers,
                                  OutletRepository outlets, CustomerCreditService credit,
                                  AuditService audit, UserRepository users,
-                                 BusinessSettingsRepository settings, Clock clock) {
+                                 BusinessSettingsRepository settings, Clock clock,
+                                 gh.giftedlabs.pos.repository.OutletSettingsRepository outletSettings) {
+        this.outletSettings = outletSettings;
         this.plans = plans;
         this.customers = customers;
         this.outlets = outlets;
@@ -345,10 +348,20 @@ public class InstallmentServiceImpl implements InstallmentService {
                                  long balanceAfterPesewas) {
         String balance = "Remaining balance: %s %s."
                 .formatted(currency, major(balanceAfterPesewas).toPlainString());
+        var own = outletReceipts(outlet);
         String policy = outlet != null && present(outlet.getReceiptFooter())
                 ? outlet.getReceiptFooter()
+                // Custom with no policy is no policy, as on a sale receipt.
+                : own.isPresent() ? own.get().getReceiptFooterPolicy()
                 : profile == null ? null : profile.getReceiptFooterPolicy();
         return present(policy) ? balance + " " + policy : balance;
+    }
+
+    /** The receipt settings head office set for this outlet, if it set its own. */
+    private java.util.Optional<gh.giftedlabs.pos.entity.OutletSettings> outletReceipts(Outlet outlet) {
+        if (outlet == null) return java.util.Optional.empty();
+        return outletSettings.findById(outlet.getId())
+                .filter(gh.giftedlabs.pos.entity.OutletSettings::isReceiptsCustom);
     }
 
     private boolean present(String value) {

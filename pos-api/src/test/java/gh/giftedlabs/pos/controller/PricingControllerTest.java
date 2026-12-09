@@ -308,7 +308,9 @@ class PricingControllerTest {
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content(json.writeValueAsString(body)))
                         .andExpect(status().isCreated())
-                        .andExpect(jsonPath("$.discountTotal").value(900));
+                        .andExpect(jsonPath("$.discountTotal").value(900))
+                        // Taken as a discount, so it is already on the slip as one.
+                        .andExpect(jsonPath("$.customerSaving").value(0));
 
                 // 40% is past the deal as well, and is still refused.
                 Map<String, Object> greedy = sale(productId, "60.00");
@@ -324,6 +326,51 @@ class PricingControllerTest {
             } finally {
                 lowerOwnerCeilingTo(session, 100);
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("what the rate saved the customer")
+    class CustomerSaving {
+
+        @Test
+        @DisplayName("a sale at the rated price records the saving and the receipt prints it")
+        void ratedPriceIsRecorded() throws Exception {
+            Session session = signIn(ownerName);
+            String productId = stocked(session, "Rated " + run);
+            shiftService.open(terminalId, 10_000L,
+                    new PosPrincipal(ownerId, ownerName, outletId, Instant.now()), "127.0.0.1");
+
+            Map<String, Object> customerBody = new LinkedHashMap<>();
+            customerBody.put("name", "Ama Rated " + run);
+            customerBody.put("phone", "020" + Math.abs(run.hashCode() % 1000000));
+            customerBody.put("type", "contractor");
+            customerBody.put("discountRate", "15");
+            MvcResult created = mvc.perform(session.authorise(post("/api/customers"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(customerBody)))
+                    .andExpect(status().isCreated()).andReturn();
+            String customerId = json.readTree(created.getResponse().getContentAsString()).get("id").asText();
+
+            // What the till sends: a contractor's trade price of 50.00 with
+            // the 15% already in it.
+            Map<String, Object> body = sale(productId, "42.50");
+            body.put("customerId", customerId);
+            body.put("payments", List.of(payment(4250L)));
+
+            MvcResult sold = mvc.perform(session.authorise(post("/api/sales"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json.writeValueAsString(body)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.discountTotal").value(0))
+                    .andExpect(jsonPath("$.customerSaving").value(750))
+                    .andReturn();
+            String saleId = json.readTree(sold.getResponse().getContentAsString()).get("id").asText();
+
+            mvc.perform(session.authorise(get("/api/receipts/sale/" + saleId)))
+                    .andExpect(status().isOk())
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                            .string(org.hamcrest.Matchers.containsString("You saved")));
         }
     }
 

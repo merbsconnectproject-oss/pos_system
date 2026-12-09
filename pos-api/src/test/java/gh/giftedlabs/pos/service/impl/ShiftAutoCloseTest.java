@@ -67,4 +67,26 @@ class ShiftAutoCloseTest {
         assertEquals(0, service.autoCloseDue(cutoff));
         verifyNoInteractions(audit);
     }
+
+    @Test
+    @DisplayName("closing shifts at the day boundary sends the day up now, and no close sends nothing")
+    void closingRequestsCloudSync() {
+        ShiftRepository shifts = mock(ShiftRepository.class);
+        org.springframework.context.ApplicationEventPublisher events =
+                mock(org.springframework.context.ApplicationEventPublisher.class);
+        Instant cutoff = Instant.parse("2026-09-18T23:00:00Z");
+        Shift active = new Shift(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                10_000L, Instant.parse("2026-09-18T08:00:00Z"));
+        when(shifts.findByStatusAndOpenedAtLessThanEqualOrderByOpenedAtAsc(Shift.Status.OPEN, cutoff))
+                .thenReturn(List.of(active), List.of());
+
+        ShiftServiceImpl service = new ShiftServiceImpl(shifts, mock(TerminalRepository.class),
+                mock(UserRepository.class), mock(AuditService.class), Clock.fixed(cutoff, ZoneOffset.UTC), events);
+
+        service.autoCloseDue(cutoff);
+        verify(events).publishEvent(any(gh.giftedlabs.pos.service.CloudSyncRequested.class));
+
+        service.autoCloseDue(cutoff);
+        verifyNoMoreInteractions(events);
+    }
 }

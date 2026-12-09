@@ -1,4 +1,5 @@
-import { request } from './apiClient';
+import { csrfHeader, request } from './apiClient';
+import { filenameFrom, messageFromFailure, saveBlob } from './fileDownload';
 
 /**
  * FR-SET-07 · NFR-6 · NFR-7: the state of the backups.
@@ -47,6 +48,27 @@ export const backupsApi = {
 
   /** The moment before something risky: a stocktake, a bulk price change. */
   runNow: () => request<BackupRunWire>('/api/backups', { method: 'POST' }),
+
+  /**
+   * Head office: download the recovery kit, sealed with `passphrase`.
+   *
+   * The kit opens every backup the business has, so the server asks for the
+   * signed-in person's password again before it hands one over.
+   */
+  downloadRecoveryKit: async (passphrase: string, currentPassword: string) => {
+    const response = await fetch('/api/backups/recovery-kit', {
+      method: 'POST',
+      headers: { ...(await csrfHeader()), 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ passphrase, currentPassword }),
+    });
+    if (!response.ok) {
+      throw new Error(await messageFromFailure(
+        response, `The recovery kit could not be made (${response.status}).`));
+    }
+    saveBlob(await response.blob(), filenameFrom(
+      response.headers.get('Content-Disposition'), 'head-office.radiance-recovery'));
+  },
 };
 
 /** "14.2 MB" — sizes on this screen are for recognising a truncated dump. */

@@ -54,6 +54,40 @@ class ReceiptLayoutTest {
     }
 
     @Test
+    @DisplayName("a shop that leaves the cashier off gets no cashier or till line")
+    void cashierCanBeLeftOff() {
+        ReceiptLayout.Receipt full = receipt(false);
+        ReceiptLayout.Receipt anonymous = new ReceiptLayout.Receipt(full.branding(), full.documentTitle(),
+                full.receiptNumber(), full.dateTime(), null, null, full.customer(), null, full.items(),
+                full.subtotal(), full.discount(), full.tax(), full.total(), full.tenders(), full.change(),
+                full.footer(), false, full.currency());
+        List<String> lines = ReceiptLayout.render(anonymous, ReceiptWidth.MM80);
+        assertTrue(lines.stream().noneMatch(line -> line.startsWith("Cashier") || line.startsWith("Till")),
+                String.join("\n", lines));
+    }
+
+    @Test
+    @DisplayName("the customer's saving is printed under the total, and fits a 58mm roll")
+    void customerSavingIsShown() {
+        ReceiptLayout.Receipt full = receipt(false);
+        ReceiptLayout.Receipt saved = new ReceiptLayout.Receipt(full.branding(), full.documentTitle(),
+                full.receiptNumber(), full.dateTime(), full.cashier(), full.terminal(), full.customer(), null,
+                full.items(), full.subtotal(), full.discount(), full.tax(), full.total(), full.tenders(),
+                full.change(), full.footer(), false, full.currency(), new BigDecimal("48.30"));
+        for (ReceiptWidth width : ReceiptWidth.values()) {
+            List<String> lines = ReceiptLayout.render(saved, width);
+            int total = -1, saving = -1;
+            for (int i = 0; i < lines.size(); i++) {
+                if (lines.get(i).startsWith("TOTAL")) total = i;
+                if (lines.get(i).startsWith("You saved")) saving = i;
+            }
+            assertTrue(saving > total && total >= 0, String.join("\n", lines));
+            assertTrue(lines.get(saving).endsWith("48.30"), lines.get(saving));
+            assertTrue(lines.get(saving).length() <= width.columns());
+        }
+    }
+
+    @Test
     @DisplayName("every line fits the roll — 48 columns at 80mm, 32 at 58mm")
     void nothingOverflows() {
         for (ReceiptWidth width : ReceiptWidth.values()) {

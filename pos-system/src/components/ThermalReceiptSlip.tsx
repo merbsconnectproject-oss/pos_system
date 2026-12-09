@@ -27,6 +27,8 @@ export interface ReceiptBranding {
   currencySymbol?: string;
   /** What the printer puts against the figures, which cannot render the symbol. */
   currencyCode?: string;
+  /** Whether the cashier and till are printed. Shown unless a shop turned it off. */
+  showCashier?: boolean;
 }
 
 export interface ThermalReceiptSlipProps {
@@ -74,13 +76,15 @@ export const receiptBranding = (
     // receipt opening with an address and no name at all.
     companyName: company || named || null,
     outletName: company && named.toLowerCase() !== company.toLowerCase() ? named : null,
-    logoUrl: settings.logoUrl || null,
+    // FR-OUT-02: the outlet's own logo where it has one.
+    logoUrl: outlet?.logoUrl || settings.logoUrl || null,
     addressLine: outlet?.address?.trim() || null,
     phone: outlet?.phone?.trim() || null,
     taxRegistrationNumber: settings.taxRegistrationNumber?.trim() || null,
     footerPolicy: settings.receiptFooterPolicy?.trim() || null,
     currencySymbol: settings.currencySymbol,
     currencyCode: settings.currencyCode,
+    showCashier: settings.showCashierOnReceipt,
   };
 };
 
@@ -281,8 +285,10 @@ export function generateReceiptPlainText(
 
   lines.push(`Receipt : ${sale.receiptNumber}`);
   lines.push(`Date    : ${sale.createdAt}`);
-  lines.push(`Cashier : ${sale.cashierName}`);
-  if (sale.terminalId) lines.push(`Till    : TILL-${sale.terminalId}`);
+  if (branding.showCashier !== false) {
+    lines.push(`Cashier : ${sale.cashierName}`);
+    if (sale.terminalId) lines.push(`Till    : TILL-${sale.terminalId}`);
+  }
   lines.push(`Customer: ${sale.customerName}`);
   lines.push(rule);
 
@@ -301,10 +307,12 @@ export function generateReceiptPlainText(
   lines.push(money('Subtotal', sale.subtotal));
   const discountTotal = sale.discountTotal ?? 0;
   if (discountTotal > 0) lines.push(money('Discount', -discountTotal));
+  if ((sale.taxTotal ?? 0) > 0) lines.push(money(`Tax (${sale.taxRatePercent ?? 0}%)`, sale.taxTotal ?? 0));
 
   lines.push(heavyRule);
   lines.push(money('TOTAL', sale.total));
   lines.push(heavyRule);
+  if ((sale.customerSaving ?? 0) > 0) lines.push(money('You saved', sale.customerSaving ?? 0));
 
   if (sale.payments && sale.payments.length > 0) {
     sale.payments.forEach((payment) => {
@@ -436,8 +444,8 @@ export const ThermalReceiptSlip: React.FC<ThermalReceiptSlipProps> = ({
       <section className="space-y-1 text-[10px]">
         <Detail label="Receipt" value={<span className="font-black">{sale.receiptNumber}</span>} />
         <Detail label="Date" value={sale.createdAt} />
-        <Detail label="Cashier" value={sale.cashierName} />
-        {sale.terminalId && <Detail label="Till" value={`TILL-${sale.terminalId}`} />}
+        {branding.showCashier !== false && <Detail label="Cashier" value={sale.cashierName} />}
+        {branding.showCashier !== false && sale.terminalId && <Detail label="Till" value={`TILL-${sale.terminalId}`} />}
         <Detail
           label="Customer"
           value={
@@ -494,6 +502,12 @@ export const ThermalReceiptSlip: React.FC<ThermalReceiptSlipProps> = ({
             <span>- {money(discountTotal)}</span>
           </div>
         )}
+        {(sale.taxTotal ?? 0) > 0 && (
+          <div className="flex justify-between">
+            <span>Tax ({sale.taxRatePercent ?? 0}%)</span>
+            <span>{money(sale.taxTotal ?? 0)}</span>
+          </div>
+        )}
       </section>
 
       <div className="my-2 border-y-4 border-double border-black py-2">
@@ -506,6 +520,12 @@ export const ThermalReceiptSlip: React.FC<ThermalReceiptSlipProps> = ({
           </span>
         </div>
       </div>
+      {(sale.customerSaving ?? 0) > 0 && (
+        <div className="flex justify-between text-[10px] font-bold tabular-nums">
+          <span>You saved</span>
+          <span>{money(sale.customerSaving ?? 0)}</span>
+        </div>
+      )}
 
       {/* What was tendered, and what went back across the counter. */}
       <section className="space-y-1 text-[10px] tabular-nums">

@@ -26,7 +26,7 @@ public record PurchaseOrderRequest(
         @Size(max = 500) String note,
 
         @NotEmpty(message = "An order needs at least one line")
-        @Valid List<Line> lines) {
+        List<@Valid Line> lines) {
 
     /** FR-UOM-05: quantity is in the purchase unit — 3 drums, not 300 metres. */
     public record Line(

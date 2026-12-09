@@ -98,6 +98,23 @@ public class BusinessSettings {
     @Column(name = "auto_print_receipt", nullable = false)
     private boolean autoPrintReceipt = true;
 
+    /** The smallest bill auto-print prints for; zero prints every sale. */
+    @Column(name = "receipt_print_minimum_pesewas", nullable = false)
+    private long receiptPrintMinimumPesewas;
+
+    /** Branch: keep this shop's receipt settings when head office publishes. */
+    @Column(name = "receipts_local_override", nullable = false)
+    private boolean receiptsLocalOverride;
+
+    /**
+     * Branch: the receipt settings head office last published, as JSON, so
+     * turning the override off can restore them without a connection. Null
+     * while no head office has sent any — the settings are then this shop's.
+     */
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name = "published_receipts", columnDefinition = "jsonb")
+    private String publishedReceipts;
+
     @Column(name = "show_cashier_on_receipt", nullable = false)
     private boolean showCashierOnReceipt = true;
 
@@ -160,6 +177,9 @@ public class BusinessSettings {
     public String getReceiptFooterPolicy() { return receiptFooterPolicy; }
     public String getReceiptPrinterWidth() { return receiptPrinterWidth; }
     public boolean isAutoPrintReceipt() { return autoPrintReceipt; }
+    public long getReceiptPrintMinimumPesewas() { return receiptPrintMinimumPesewas; }
+    public boolean isReceiptsLocalOverride() { return receiptsLocalOverride; }
+    public String getPublishedReceipts() { return publishedReceipts; }
     public boolean isShowCashierOnReceipt() { return showCashierOnReceipt; }
     public String getAccentColor() { return accentColor; }
     public FontFamily getFontFamily() { return fontFamily; }
@@ -201,6 +221,9 @@ public class BusinessSettings {
     public void setReceiptFooterPolicy(String value) { this.receiptFooterPolicy = value; }
     public void setReceiptPrinterWidth(String value) { this.receiptPrinterWidth = value; }
     public void setAutoPrintReceipt(boolean value) { this.autoPrintReceipt = value; }
+    public void setReceiptPrintMinimumPesewas(long value) { this.receiptPrintMinimumPesewas = value; }
+    public void setReceiptsLocalOverride(boolean value) { this.receiptsLocalOverride = value; }
+    public void setPublishedReceipts(String value) { this.publishedReceipts = value; }
     public void setShowCashierOnReceipt(boolean value) { this.showCashierOnReceipt = value; }
     public void setAccentColor(String value) { this.accentColor = value; }
     public void setFontFamily(FontFamily value) { this.fontFamily = value; }

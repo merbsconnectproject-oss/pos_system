@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cashKept,
   compareMoney,
   formatMoney,
   fromPesewas,
@@ -9,6 +10,7 @@ import {
   roundQuantity,
   settleCash,
   sumMoney,
+  taxOn,
   toPesewas,
 } from '../money';
 
@@ -93,5 +95,28 @@ describe('money — BR-11', () => {
   it('formats in cedis with both decimal places', () => {
     expect(formatMoney(1234.5)).toContain('1,234.50');
     expect(formatMoney(0)).toContain('0.00');
+  });
+});
+
+describe('taxOn — FR-SET-01', () => {
+  it('is nothing while tax is off', () => {
+    expect(taxOn(100, 0)).toBe(0);
+  });
+
+  it('rounds half up on the bill, in pesewas, like the server', () => {
+    expect(taxOn(100, 15)).toBe(15);
+    expect(taxOn(123.45, 12.5)).toBe(15.43);
+    // 123.45 × 21.9% = 27.03555.
+    expect(taxOn(123.45, 21.9)).toBe(27.04);
+  });
+});
+
+describe('cashKept — BR-14', () => {
+  it('takes the change back off what was tendered', () => {
+    expect(cashKept({ payments: [{ method: 'cash', amount: 100 }], changeDue: 26.5 })).toBe(73.5);
+  });
+
+  it('ignores the non-cash parts', () => {
+    expect(cashKept({ payments: [{ method: 'momo', amount: 40 }, { method: 'cash', amount: 60 }], changeDue: 0 })).toBe(60);
   });
 });
