@@ -59,6 +59,9 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 [Run]
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\tools\launch.vbs"" /show onboard.ps1"; Description: "Configure this counter and start Radiance POS"; Flags: postinstall waituntilterminated; Check: NeedsOnboarding and not WizardSilent
 Filename: "powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\tools\onboard.ps1"" -ConfigFile ""{code:GetOnboardingConfig}"" -NoLaunch"; Flags: runhidden waituntilterminated; Check: NeedsOnboarding and WizardSilent
+; Restart-on-failure as RadiancePosService.xml declares it; PrepareToInstall
+; switched it off so the upgrade could not be raced by a restart.
+Filename: "{sys}\sc.exe"; Parameters: "failure RadiancePos reset= 3600 actions= restart/5000/restart/15000"; Flags: runhidden waituntilterminated; Check: ServiceInstalled
 Filename: "{app}\service\RadiancePosService.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; Check: not NeedsOnboarding
 ; An upgrade over a configured counter has nothing to onboard, so nothing would
 ; otherwise open the POS. Without this the installer finished on a machine that
@@ -74,6 +77,11 @@ begin
   Result := IsAdminInstallMode;
   if not Result then
     MsgBox('Radiance POS must be installed by a Windows administrator.', mbError, MB_OK);
+end;
+
+function ServiceInstalled(): Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\RadiancePos');
 end;
 
 function NeedsOnboarding(): Boolean;
@@ -96,8 +104,14 @@ begin
     Result := 'A fresh silent install requires /ONBOARDING=C:\path\onboarding.json.';
     exit;
   end;
-  if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\RadiancePos') then
+  // The service restarts itself 5 s after it dies (RadiancePosService.xml), and
+  // ending it below counts as dying: Windows started it again mid-copy, Java
+  // reopened app\pos-api.jar, and the upgrade stopped on "DeleteFile failed;
+  // code 32". Recovery is switched off for the upgrade and put back in [Run].
+  if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\RadiancePos') then begin
+    Exec('sc.exe', 'failure RadiancePos reset= 0 actions= ""', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec('net.exe', 'stop RadiancePos /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
   if RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\RadiancePosPostgreSQL') then
     Exec('net.exe', 'stop RadiancePosPostgreSQL /y', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   // net stop gives up after about 30 s, while Java and PostgreSQL can still be
